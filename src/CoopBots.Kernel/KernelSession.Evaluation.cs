@@ -82,6 +82,8 @@ public sealed partial class KernelSession
     }
 
     public int Power<T>(Creature target) where T : PowerModel => Combat.GetAmount<T>(target);
+    /// <summary>The Knowledge Demon curse counter this branch has reached.</summary>
+    public int KnowledgeDemonCurseCounter(Creature source) => Combat.GetKnowledgeDemonCurseCounter(source);
     /// <summary>
     /// Full visible-state text of this branch for one player: HP, block, energy,
     /// stars, gold, hands with upgrades, orbs and orb slots, potions, relics and

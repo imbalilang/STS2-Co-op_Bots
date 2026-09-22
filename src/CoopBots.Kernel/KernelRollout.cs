@@ -120,9 +120,11 @@ public sealed class RolloutRun
     {
         this.session = session;
         // A rollout is a prediction, not a committed plan: a start-of-turn choice
-        // (Tools of the Trade, Tyranny, …) must not truncate the line at its first
-        // turn boundary. The planning search keeps this false and records the choice.
+        // (Tools of the Trade, Tyranny, …) and an enemy-turn choice (Knowledge Demon's
+        // curse) must not truncate the line at their first boundary. The planning
+        // search keeps these false and records/branches the real choices.
         session.AutoResolveTurnStartChoices = true;
+        session.AutoResolveEnemyChoices = true;
         this.party = party;
         o = options ?? new RolloutOptions();
         driven = actors.ToHashSet();
@@ -179,7 +181,11 @@ public sealed class RolloutRun
             stuck = "stuck:" + endBoundary;
             break;
         }
-        if (!acted) { Result = Cutoff(stuck); return; }
+        if (!acted)
+        {
+            Result = Cutoff(stuck == "no-actor" ? NoActorReason() : stuck);
+            return;
+        }
 
         // Cycle guard. A repeated position is NOT a game-rule defeat (the plan says so
         // explicitly) and the policy's own tie-break stream is part of what makes it
@@ -194,6 +200,22 @@ public sealed class RolloutRun
     private RolloutOutcome Cutoff(string reason) =>
         new(false, false, reason, actions, steps, session.RoundsAdvanced,
             Record(session, party, false, reason));
+
+    /// <summary>
+    /// Why a rollout found nobody who could act. The old bare `no-actor` was measured
+    /// 16 times in the 2026-09-22 Ovicopter fight, where five party members died; a name
+    /// that says "all-ready" / "enemy-phase-complete" / "all-dead" is the difference
+    /// between a simulator boundary and a genuine wipe.
+    /// </summary>
+    private string NoActorReason()
+    {
+        if (session.HasWon) return "no-actor:victory";
+        if (party.All(p => session.Hp(p.Creature) <= 0)) return "no-actor:all-dead";
+        if (session.EnemyPhaseCompleted) return "no-actor:enemy-phase-complete";
+        var alive = party.Where(p => session.Hp(p.Creature) > 0).ToArray();
+        if (alive.Length > 0 && alive.All(p => session.IsReady(p))) return "no-actor:all-ready";
+        return "no-actor:no-legal-action";
+    }
 
     /// <summary>
     /// Play the policy's best card for one seat. Tries candidates in descending score order
@@ -260,6 +282,7 @@ public sealed class RolloutRun
             {
                 session = resolved.State;
                 session.AutoResolveTurnStartChoices = true;
+                session.AutoResolveEnemyChoices = true;
                 actions.Add(new KernelTeamSearch.Action(player, card, target,
                     Choices: resolved.Choices,
                     ChoiceOrdinals: resolved.ChoiceOrdinals,

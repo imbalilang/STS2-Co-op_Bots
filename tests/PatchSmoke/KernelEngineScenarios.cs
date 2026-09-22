@@ -30,6 +30,7 @@ internal static class KernelEngineScenarios
         KernelPowerRouteScenarios.Run();
         KernelRoundScenarios.Run();
         RunContinuationInvariants();
+        KnowledgeDemonCurseAdvancesOnceForTheWholeMove();
         var human = Player.CreateForNewRun<Deprived>(UnlockState.all, 1);
         var a = Player.CreateForNewRun<Deprived>(UnlockState.all, BotRegistry.CreateId(BotDifficulty.Pro, 1, 1));
         var b = Player.CreateForNewRun<Deprived>(UnlockState.all, BotRegistry.CreateId(BotDifficulty.Pro, 2, 2));
@@ -2292,6 +2293,58 @@ internal static class KernelEngineScenarios
     /// A board for the continuation invariants: two driven seats, an enemy that does not
     /// kill anyone, and enough energy to play.
     /// </summary>
+    // CHECKED (R2) 2026-09-23: adding AdvanceKnowledgeDemonCurseCounter back inside
+    // KnowledgeDemonChoiceSupport.Resolve turns this red, verbatim:
+    //   System.Exception: Knowledge Demon curse crossing failed:
+    //   round-exception:InvalidOperationException
+    // The live 2026-09-22 Knowledge Demon fight had 69 of those decisions because the
+    // per-target counter ran past its three-entry table.
+    private static void KnowledgeDemonCurseAdvancesOnceForTheWholeMove()
+    {
+        var party = Enumerable.Range(0, 4).Select(index => Player.CreateForNewRun<Deprived>(
+            UnlockState.all, BotRegistry.CreateId(BotDifficulty.Pro, 11, index))).ToArray();
+        var combat = new CombatState(runState: RunState.CreateForTest(party, seed: "KDEMON-CURSE"));
+        foreach (var player in party)
+        {
+            player.ResetCombatState();
+            combat.AddPlayer(player);
+            player.Creature.SetMaxHpInternal(80);
+            player.Creature.SetCurrentHpInternal(80);
+            player.PlayerCombatState!.Phase = PlayerTurnPhase.Play;
+            player.PlayerCombatState.GainEnergy(3);
+            for (var draw = 0; draw < 5; draw++)
+                player.PlayerCombatState.DrawPile.AddInternal(combat.CreateCard<StrikeIronclad>(player));
+        }
+        var demon = combat.CreateCreature(
+            ModelDb.Monster<KnowledgeDemon>().ToMutable(), CombatSide.Enemy, "knowledge");
+        combat.AddCreature(demon);
+        demon.Monster!.SetUpForCombat();
+        demon.SetMaxHpInternal(379);
+        demon.SetCurrentHpInternal(379);
+        demon.Monster.SetMoveImmediate(
+            (MoveState)demon.Monster.MoveStateMachine!.States["CURSE_OF_KNOWLEDGE_MOVE"], true);
+
+        var session = KernelSession.Capture(combat);
+        session.AutoResolveEnemyChoices = true;
+        foreach (var player in party)
+            if (!session.EndTurn(player, maxRounds: 1, out var boundary))
+                throw new Exception($"Knowledge Demon curse crossing failed: {boundary}");
+
+        var inBranch = session.Enemies.Single();
+        var counter = session.KnowledgeDemonCurseCounter(inBranch);
+        if (counter != 1)
+            throw new Exception($"CURSE_OF_KNOWLEDGE must advance its counter once per move, got {counter}.");
+        foreach (var player in party)
+        {
+            var mindRot = session.Power<MindRotPower>(player.Creature);
+            if (mindRot != 1)
+                throw new Exception($"The default curse must resolve for every target; "
+                    + $"{player.NetId} has MindRot={mindRot}.");
+        }
+        Console.WriteLine("PASS: Knowledge Demon's curse resolves for every target and advances "
+            + "its counter exactly once per move in tournament roll-outs.");
+    }
+
     private static (Player Bot, Player Other, CombatState Combat) ContinuationBoard(string seed)
     {
         var bot = Player.CreateForNewRun<Deprived>(UnlockState.all, BotRegistry.CreateId(BotDifficulty.Pro, 9, 9));
