@@ -45,6 +45,7 @@ internal static class KernelRolloutScenarios
         ToolsOfTheTradeDoesNotTruncateRollout();
         HoldOptionAppearsForWastedEnergy();
         HoldOptionAppearsForLowThreatExhaust();
+        ConcoctIsPlayedBeforeTheAlliesAttacks();
         TheBoundaryNamesThePendingChoice();
         AnUnresolvedBoardDeclinesInsteadOfThrowing();
     }
@@ -442,6 +443,54 @@ internal static class KernelRolloutScenarios
         Check(first.Any(action => action.EndTurn),
             "the low-threat hold rule must put an end-turn candidate into the tournament's first actions");
         Console.WriteLine("PASS: a low-threat Piercing Wail is held, and ending the turn is a real first action.");
+    }
+
+    // CHECKED (R2) 2026-09-23: making IsTemporaryAllyAttackBuff return false turns this
+    // red, verbatim:
+    //   System.Exception: Concoct must be played before the ally attacks; first action was
+    //   STRIKE_IRONCLAD.
+    // The Kill policy attacks first and leaves Concoct for the end of the turn.
+    private static void ConcoctIsPlayedBeforeTheAlliesAttacks()
+    {
+        var caster = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 12, 0));
+        var ally = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 12, 1));
+        var party = new[] { caster, ally };
+        var combat = new CombatState(runState: RunState.CreateForTest(party, seed: "CONCOCT-ORDER"));
+        foreach (var player in party)
+        {
+            player.ResetCombatState();
+            combat.AddPlayer(player);
+            player.Creature.SetMaxHpInternal(80);
+            player.Creature.SetCurrentHpInternal(80);
+            player.PlayerCombatState!.Phase = PlayerTurnPhase.Play;
+            player.PlayerCombatState.GainEnergy(3);
+            for (var draw = 0; draw < 5; draw++)
+                player.PlayerCombatState.DrawPile.AddInternal(combat.CreateCard<StrikeIronclad>(player));
+        }
+        caster.PlayerCombatState!.Hand.AddInternal(combat.CreateCard<Concoct>(caster));
+        caster.PlayerCombatState.Hand.AddInternal(combat.CreateCard<StrikeIronclad>(caster));
+        ally.PlayerCombatState!.Hand.AddInternal(combat.CreateCard<StrikeIronclad>(ally));
+        var enemy = combat.CreateCreature(ModelDb.Monster<MockAttackMonster>().ToMutable(), CombatSide.Enemy, "0");
+        combat.AddCreature(enemy);
+        enemy.Monster!.SetUpForCombat();
+        enemy.SetMaxHpInternal(200);
+        enemy.SetCurrentHpInternal(200);
+        enemy.Monster.SetMoveImmediate(
+            (MoveState)enemy.Monster.MoveStateMachine!.States["ATTACK"], true);
+
+        var root = KernelSession.Capture(combat);
+        var outcome = KernelRollout.Run(root.Fork(), party, party,
+            new RolloutOptions(RolloutPolicyKind.Kill, MaxRounds: 5, Seed: 1));
+        var first = outcome.Actions.FirstOrDefault();
+        Check(first?.Card?.Id.Entry == "CONCOCT",
+            $"Concoct must be played before the ally attacks; first action was "
+            + $"{first?.Card?.Id.Entry ?? "none"}.");
+        Check(first!.Target?.Player is { } targetAlly && RolloutRun.RemainingAttacks(root, targetAlly) > 0,
+            "Concoct must target an ally that still has attack cards left.");
+        Console.WriteLine("PASS: Concoct is sequenced before the buffed ally's attacks and "
+            + "targets an ally with attacks remaining.");
     }
 
     // (8) A turn-boundary truncation must say WHICH pending choice stopped it. The bare

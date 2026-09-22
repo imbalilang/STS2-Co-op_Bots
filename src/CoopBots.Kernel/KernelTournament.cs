@@ -135,18 +135,29 @@ public static class KernelTournament
                 if (!root.CanPlay(card)) continue;
                 // One target per card: the full target space belongs to the search, and a
                 // tournament that branched on targets would cost |cards| x |enemies| rollouts.
-                Creature? target = null;
-                var lowest = int.MaxValue;
-                foreach (var candidate in root.Targets(card))
+                Creature? target;
+                if (RolloutRun.IsTemporaryAllyAttackBuff(card))
                 {
-                    if (candidate is not { } t) continue;
-                    var hp = root.Hp(t);
-                    if (hp >= lowest) continue;
-                    lowest = hp; target = t;
+                    target = RolloutRun.BestAttackRiderTarget(root, root.Targets(card));
+                }
+                else
+                {
+                    target = null;
+                    var lowest = int.MaxValue;
+                    foreach (var candidate in root.Targets(card))
+                    {
+                        if (candidate is not { } t) continue;
+                        var hp = root.Hp(t);
+                        if (hp >= lowest) continue;
+                        lowest = hp; target = t;
+                    }
                 }
                 var damage = card.DynamicVars.Values.OfType<DamageVar>().Sum(v => (double)v.BaseValue);
                 var block = card.DynamicVars.Values.OfType<BlockVar>().Sum(v => (double)v.BaseValue);
                 var lethal = damage > 0 && target is not null && damage >= root.Hp(target);
+                var rider = RolloutRun.IsTemporaryAllyAttackBuff(card) && target?.Player is { } riderAlly
+                    ? RolloutRun.RemainingAttacks(root, riderAlly) * 1_000_000d
+                    : 0;
                 var role = lethal ? ActionRole.Lethal
                     : damage > 0 ? ActionRole.Damage
                     : block > 0 ? ActionRole.Block
@@ -154,7 +165,7 @@ public static class KernelTournament
                     : ActionRole.Other;
                 scored.Add((new KernelTeamSearch.Action(player, card, target,
                     CardStateKey: key, CardStateOccurrence: occurrence),
-                    (lethal ? 1e9 : 0) + damage, role));
+                    (lethal ? 1e9 : 0) + damage + rider, role));
             }
             // NOT PLAYING IS A CANDIDATE, not an absence of one. Only added when a cheap
             // hold rule actually fires, so a normal turn still offers every card and no
