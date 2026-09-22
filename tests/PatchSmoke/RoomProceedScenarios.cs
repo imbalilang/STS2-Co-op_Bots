@@ -1,4 +1,8 @@
 using CoopBots;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Unlocks;
 
 // THE CONTINUE BUTTON LIES IN TWO ROOMS.
 //
@@ -48,7 +52,30 @@ internal static class RoomProceedScenarios
         Check(BotRoomProceedDriver.MustWaitForDriver(shopPending: true, rewardsPending: true),
             "both drivers pending must still hold the continue");
 
-        Console.WriteLine("PASS: room-continue policy holds for both rooms whose button is enabled "
-            + "before the room is finished (shop, terminal reward screen).");
+        // CHECKED (R2): widening SyntheticBots to `state.Players` turns this red, verbatim:
+        //   System.InvalidOperationException: RoomProceed: only synthetic bots may take the
+        //   host-side chest reward
+        // It would pay the handed-over human seat a second time through the host path while
+        // its own local chest already runs the reward.
+        var botA = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 7, 1));
+        var botB = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 7, 2));
+        var human = Player.CreateForNewRun<Deprived>(UnlockState.all, 76561198109201343UL);
+        var state = RunState.CreateForTest(new[] { botA, botB, human }, seed: "TREASURE-REWARD");
+        AutoPilot.Clear();
+        var targets = BotTreasureRewardDriver.SyntheticBots(state);
+        Check(targets.Count == 2 && targets.All(player => BotRegistry.IsBot(player.NetId)),
+            "only synthetic bots may take the host-side chest reward");
+        AutoPilot.Set(human.NetId, true);
+        try
+        {
+            targets = BotTreasureRewardDriver.SyntheticBots(state);
+            Check(targets.All(player => BotRegistry.IsBot(player.NetId)),
+                "a handed-over human seat already has a local chest and must not be paid twice");
+        }
+        finally { AutoPilot.Clear(); }
+        Console.WriteLine("PASS: treasure-room reward selection pays synthetic bots only, "
+            + "never the handed-over local seat.");
     }
 }

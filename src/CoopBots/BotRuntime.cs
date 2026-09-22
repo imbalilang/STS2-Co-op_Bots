@@ -146,6 +146,10 @@ public static class BotRuntime
             {
                 _nextNonCombatAt = DateTime.UtcNow.AddMilliseconds(NonCombatSettleMs);
                 BotEventDriver.Tick(manager, state);
+                // Synthetic bots have no chest UI. The host grants their normal
+                // treasure-room rewards here; while that is in flight the room is held
+                // so gold/Quest effects cannot race the continue.
+                if (BotTreasureRewardDriver.TryGrant(manager, state)) return;
                 // Room-level proceeds are local UI, not synchronizer choices, so they sit
                 // outside BotEventDriver and everything else that talks to a synchronizer.
                 BotEventProceedDriver.TryProceed(manager, state);
