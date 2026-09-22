@@ -377,12 +377,14 @@ public sealed class TournamentRun
     /// <see cref="Result"/> is final. Passing a very large slice runs it to completion, which
     /// is exactly what the one-shot façade does.
     ///
-    /// On the parallel path <paramref name="slice"/> is not the binding limit: one call launches
-    /// ONE wave and returns, and the next call collects it. The caller's thread is never blocked
-    /// on a worker, which is a stronger guarantee than the slice gives.
+    /// On the parallel path the slice BOUNDS THE MAIN-THREAD LAUNCH LOOP, not the worker
+    /// completion. Forking a candidate branch and opening its first rollout happen on the
+    /// caller's thread; on a late-act boss those forks can each cost more than a frame, and
+    /// launching all N-2 lanes in one call was the measured animation stutter. The caller
+    /// returns to the frame after the slice, then collects/completes on later ticks.
     /// </summary>
     public bool Advance(TimeSpan slice)
-        => dop <= 1 ? AdvanceSerial(slice) : AdvanceParallel();
+        => dop <= 1 ? AdvanceSerial(slice) : AdvanceParallel(slice);
 
     private bool AdvanceSerial(TimeSpan slice)
     {
@@ -407,7 +409,7 @@ public sealed class TournamentRun
         return Done;
     }
 
-    private bool AdvanceParallel()
+    private bool AdvanceParallel(TimeSpan slice)
     {
         // COLLECT FIRST, IN LAUNCH ORDER — never in completion order. `TerminalComparer` keeps
         // the FIRST of two equal endings, so consuming out of order would make a tie-break
@@ -429,9 +431,17 @@ public sealed class TournamentRun
             return Done;
         }
 
+        // ONE WAVE, BUT BOUNDED BY THE FRAME SLICE. `TryOpenNextRollout` forks/opens on this
+        // thread; a large Act 3 boss can make one fork cost several ms, so `while (count < dop)`
+        // could blow a whole frame budget before the first worker even starts. Always open at
+        // least one lane, then stop once this call has spent the slice.
         var launch = Stopwatch.StartNew();
+        var launchBudget = slice == TimeSpan.MaxValue
+            ? TimeSpan.MaxValue
+            : TimeSpan.FromMilliseconds(Math.Max(1, slice.TotalMilliseconds));
         while (inFlight.Count < dop)
         {
+            if (inFlight.Count > 0 && launch.Elapsed >= launchBudget) break;
             if (TryOpenNextRollout(launch) != OpenOutcome.Opened) { pendingFinish = true; break; }
             Launch(rollout!, currentAction!);
             rollout = null;
