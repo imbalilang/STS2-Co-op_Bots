@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Models.Monsters.Mocks;
+using MegaCrit.Sts2.Core.Models.Potions;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.Runs;
@@ -46,6 +47,8 @@ internal static class KernelRolloutScenarios
         HoldOptionAppearsForWastedEnergy();
         HoldOptionAppearsForLowThreatExhaust();
         ConcoctIsPlayedBeforeTheAlliesAttacks();
+        FadeIsPlayedBeforeTheAlliesBlocks();
+        TemporaryStatPotionNeedsMatchingCards();
         TheBoundaryNamesThePendingChoice();
         AnUnresolvedBoardDeclinesInsteadOfThrowing();
     }
@@ -445,8 +448,8 @@ internal static class KernelRolloutScenarios
         Console.WriteLine("PASS: a low-threat Piercing Wail is held, and ending the turn is a real first action.");
     }
 
-    // CHECKED (R2) 2026-09-23: making IsTemporaryAllyAttackBuff return false turns this
-    // red, verbatim:
+    // CHECKED (R2) 2026-09-23: removing CONCOCT from KernelTemporaryBuffs.Timing turns
+    // this red, verbatim:
     //   System.Exception: Concoct must be played before the ally attacks; first action was
     //   STRIKE_IRONCLAD.
     // The Kill policy attacks first and leaves Concoct for the end of the turn.
@@ -491,6 +494,101 @@ internal static class KernelRolloutScenarios
             "Concoct must target an ally that still has attack cards left.");
         Console.WriteLine("PASS: Concoct is sequenced before the buffed ally's attacks and "
             + "targets an ally with attacks remaining.");
+    }
+
+    // CHECKED (R2) 2026-09-23: removing Fade from KernelTemporaryBuffs.Timing turns this
+    // red, verbatim:
+    //   System.Exception: Fade must be played before the ally's block cards; first action
+    //   was STRIKE_IRONCLAD; timing=, remain=0, blocks=1, canPlay=True, branchBoundary=''.
+    // The Kill policy plays the caster's Strike first and Fade is left late.
+    private static void FadeIsPlayedBeforeTheAlliesBlocks()
+    {
+        var caster = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 13, 0));
+        var ally = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 13, 1));
+        var party = new[] { caster, ally };
+        var combat = new CombatState(runState: RunState.CreateForTest(party, seed: "FADE-ORDER"));
+        foreach (var player in party)
+        {
+            player.ResetCombatState();
+            combat.AddPlayer(player);
+            player.Creature.SetMaxHpInternal(80);
+            player.Creature.SetCurrentHpInternal(80);
+            player.PlayerCombatState!.Phase = PlayerTurnPhase.Play;
+            player.PlayerCombatState.GainEnergy(3);
+        }
+        var fade = combat.CreateCard<Fade>(caster);
+        caster.PlayerCombatState!.Hand.AddInternal(fade);
+        caster.PlayerCombatState.Hand.AddInternal(combat.CreateCard<StrikeIronclad>(caster));
+        ally.PlayerCombatState!.Hand.AddInternal(combat.CreateCard<DefendIronclad>(ally));
+        var enemy = combat.CreateCreature(ModelDb.Monster<MockAttackMonster>().ToMutable(), CombatSide.Enemy, "0");
+        combat.AddCreature(enemy);
+        enemy.Monster!.SetUpForCombat();
+        enemy.SetMaxHpInternal(200);
+        enemy.SetCurrentHpInternal(200);
+        enemy.Monster.SetMoveImmediate(
+            (MoveState)enemy.Monster.MoveStateMachine!.States["ATTACK"], true);
+
+        var root = KernelSession.Capture(combat);
+        var outcome = KernelRollout.Run(root.Fork(), party, party,
+            new RolloutOptions(RolloutPolicyKind.Kill, MaxRounds: 5, Seed: 1));
+        var first = outcome.Actions.FirstOrDefault();
+        var fadeBranch = root.CardBranches(fade, ally.Creature, maximumBranches: 1).FirstOrDefault();
+        Check(first?.Card?.Id.Entry == "FADE",
+            $"Fade must be played before the ally's block cards; first action was "
+            + $"{first?.Card?.Id.Entry ?? "none"}; timing={KernelTemporaryBuffs.Timing(fade)}, "
+            + $"remain={RolloutRun.RelevantRemaining(root, party, caster, fade, ally.Creature)}, "
+            + $"blocks={RolloutRun.RemainingBlocks(root, ally)}, canPlay={root.CanPlay(fade)}, "
+            + $"branchBoundary='{fadeBranch?.Boundary}'.");
+        Check(first!.Target?.Player is { } targetAlly && RolloutRun.RemainingBlocks(root, targetAlly) > 0,
+            "Fade must target an ally that still has block cards left.");
+        Console.WriteLine("PASS: Fade is sequenced before the buffed ally's block cards and "
+            + "targets an ally with block cards remaining.");
+    }
+
+    // CHECKED (R2) 2026-09-23: making the FlexPotion/SpeedPotion cases in
+    // PotionHasImmediateValue return true turns this red, verbatim:
+    //   System.Exception: Flex Potion must not be offered when no ally has an attack left.
+    // A temporary stat bottle with nothing left to amplify is offered again.
+    private static void TemporaryStatPotionNeedsMatchingCards()
+    {
+        var caster = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 14, 0));
+        var ally = Player.CreateForNewRun<Deprived>(UnlockState.all,
+            BotRegistry.CreateId(BotDifficulty.Pro, 14, 1));
+        var party = new[] { caster, ally };
+        var combat = new CombatState(runState: RunState.CreateForTest(party, seed: "TEMP-POTION"));
+        foreach (var player in party)
+        {
+            player.ResetCombatState();
+            combat.AddPlayer(player);
+            player.Creature.SetMaxHpInternal(80);
+            player.Creature.SetCurrentHpInternal(80);
+            player.PlayerCombatState!.Phase = PlayerTurnPhase.Play;
+            player.PlayerCombatState.GainEnergy(3);
+        }
+        caster.AddPotionInternal(ModelDb.Potion<FlexPotion>().ToMutable(), silent: true);
+        caster.AddPotionInternal(ModelDb.Potion<SpeedPotion>().ToMutable(), silent: true);
+        var noCards = KernelSession.Capture(combat);
+        var none = KernelTournament.FirstActions(noCards, party, topK: 20,
+            new TournamentOptions(TopK: 20, IncludePotions: true));
+        Check(!none.Any(action => action.Potion is FlexPotion),
+            "Flex Potion must not be offered when no ally has an attack left.");
+        Check(!none.Any(action => action.Potion is SpeedPotion),
+            "Speed Potion must not be offered when no ally has a block card left.");
+
+        ally.PlayerCombatState!.Hand.AddInternal(combat.CreateCard<StrikeIronclad>(ally));
+        ally.PlayerCombatState.Hand.AddInternal(combat.CreateCard<DefendIronclad>(ally));
+        var withCards = KernelSession.Capture(combat);
+        var offered = KernelTournament.FirstActions(withCards, party, topK: 20,
+            new TournamentOptions(TopK: 20, IncludePotions: true));
+        var flex = offered.FirstOrDefault(action => action.Potion is FlexPotion);
+        var speed = offered.FirstOrDefault(action => action.Potion is SpeedPotion);
+        Check(flex?.Target?.Player == ally, "Flex Potion must target the ally with an attack left.");
+        Check(speed?.Target?.Player == ally, "Speed Potion must target the ally with a block card left.");
+        Console.WriteLine("PASS: temporary stat potions are offered only when the target still has "
+            + "the matching card type, and target that player.");
     }
 
     // (8) A turn-boundary truncation must say WHICH pending choice stopped it. The bare

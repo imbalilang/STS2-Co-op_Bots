@@ -1363,20 +1363,27 @@ internal static class KernelEngineScenarios
                 + "belongs to the target and never to the caster.");
         Console.WriteLine("PASS: BLAZE is modelled — it grants its declared Strength to the chosen ally.");
 
-        // Coordinate grants a temporary Strength power: the paired real Strength
-        // must be applied too, or the end-of-turn restore would subtract it.
+        // Coordinate grants a temporary Strength power: both its own CoordinatePower and the
+        // paired real Strength must be applied, or the end-of-turn restore subtracts a buff
+        // the card never actually granted.
+        // CHECKED (R2) 2026-09-23: removing the Coordinate/Fade registry entries turns this
+        // red, verbatim:
+        //   System.Exception: COORDINATE must be playable now, not a boundary:
+        //   prediction-risk:PredictionGap { SourceId = COORDINATE, Method = OnPlay,
+        //   Reason = MethodNotMirrored, Compensated = False, Key = COORDINATE.OnPlay }
         a.PlayerCombatState.Hand.RemoveInternal(blaze);
         var coordinate = combat.CreateCard<Coordinate>(a); a.PlayerCombatState.Hand.AddInternal(coordinate);
         var coordinateBranch = KernelSession.Capture(combat).Fork();
-        // Same reversal as Blaze: refused, not estimated. The paired-Strength handling this
-        // used to assert lives in StructuralCardMirror and is now unreachable from a plan, so
-        // asserting it here would only pin dead behaviour.
-        if (coordinateBranch.Play(coordinate, b.Creature, out var coordinateReason))
-            throw new Exception("An unmirrored temporary-Strength buff must be SKIPPED now, not estimated.");
-        if (!coordinateReason.StartsWith("prediction-risk:", StringComparison.Ordinal))
-            throw new Exception($"Expected a prediction-risk refusal, got: {coordinateReason}");
-        Console.WriteLine("PASS: an unmirrored temporary-Strength buff is skipped as well; "
-            + "no unmodelled card can reach a plan on an estimate.");
+        if (!coordinateBranch.Play(coordinate, b.Creature, out var coordinateReason))
+            throw new Exception($"COORDINATE must be playable now, not a boundary: {coordinateReason}");
+        if (coordinateBranch.Power<StrengthPower>(b.Creature) != 5
+            || coordinateBranch.Power<CoordinatePower>(b.Creature) != 5)
+            throw new Exception("COORDINATE must grant the temporary power and its paired real "
+                + $"Strength to the chosen ally (strength="
+                + $"{coordinateBranch.Power<StrengthPower>(b.Creature)}, "
+                + $"coordinate={coordinateBranch.Power<CoordinatePower>(b.Creature)}).");
+        Console.WriteLine("PASS: COORDINATE is modelled — its temporary Strength and paired real "
+            + "Strength both land on the chosen ally.");
 
         // Cards outside the describable shape must keep their boundary: an
         // unmirrored card that does anything else may not be guessed at.

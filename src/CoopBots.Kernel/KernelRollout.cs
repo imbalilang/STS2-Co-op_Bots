@@ -243,12 +243,13 @@ public sealed class RolloutRun
             // Nulls are skipped rather than ordered around: Targets may be non-empty and
             // entirely null for a non-targeted card, and First() on that throws.
             Creature? target;
-            if (IsTemporaryAllyAttackBuff(card))
+            if (KernelTemporaryBuffs.IsAllyTarget(card)
+                && KernelTemporaryBuffs.Timing(card) is { } buffTiming)
             {
-                // Concoct is "this turn, this ally's powered attacks poison". Aim it at
-                // the ally with the most attacks LEFT, not the lowest-HP ally: the buff
-                // is worth zero after that ally has already attacked.
-                target = BestAttackRiderTarget(session, targets);
+                // Aim the one-turn buff at the ally with the most relevant actions
+                // left, not the lowest-HP ally: it is worth zero after that ally has
+                // already played the cards it would amplify.
+                target = BestBuffTarget(session, targets, buffTiming);
             }
             else
             {
@@ -262,7 +263,8 @@ public sealed class RolloutRun
                     lowest = hp; target = t;
                 }
             }
-            candidates.Add((card, target, key, occurrence, Score(session, o.Policy, card, target, plannerRng)));
+            candidates.Add((card, target, key, occurrence,
+                Score(session, party, o.Policy, player, card, target, plannerRng)));
         }
         if (candidates.Count == 0) return false;
 
@@ -324,39 +326,62 @@ public sealed class RolloutRun
     internal static bool ShouldHold(KernelSession session, IReadOnlyList<Player> party,
         Player player, CardModel card)
     {
-        // A temporary ally attack-rider (Concoct) is worth zero once every ally has
-        // finished attacking. Hold it rather than dumping it at end of turn.
-        if (IsTemporaryAllyAttackBuff(card))
-            return !party.Any(ally => ally.Creature.IsAlive && RemainingAttacks(session, ally) > 0);
+        // A one-turn setup card is worth zero once nothing it enables is left.
+        if (KernelTemporaryBuffs.IsPureSetup(card))
+            return RelevantRemaining(session, party, player, card, target: null) <= 0;
         var energyGain = EnergyGain(card);
         if (energyGain > 0) return WastesEnergyGain(session, player, card, energyGain);
         return IsPureExhaustSetup(card) && LowThreatTurn(session, party, player);
     }
 
-    /// <summary>
-    /// A card whose whole value is "this turn, an ally's attacks get an extra effect".
-    /// Concoct is the live case; the check is by entry so a missing model type cannot
-    /// silently turn the timing rule back off.
-    /// </summary>
-    internal static bool IsTemporaryAllyAttackBuff(CardModel card)
-        => string.Equals(card.Id.Entry, "CONCOCT", StringComparison.Ordinal);
-
     /// <summary>Playable attack cards left in this ally's hand.</summary>
     internal static int RemainingAttacks(KernelSession session, Player ally)
         => session.Hand(ally).Count(card => card.Type == CardType.Attack && session.CanPlay(card));
 
+    /// <summary>Playable block cards left in this ally's hand.</summary>
+    internal static int RemainingBlocks(KernelSession session, Player ally)
+        => session.Hand(ally).Count(card => card.GainsBlock && session.CanPlay(card));
+
+    /// <summary>Playable cards of any type left in this player's hand.</summary>
+    internal static int RemainingPlayables(KernelSession session, Player player)
+        => session.Hand(player).Count(session.CanPlay);
+
     /// <summary>
-    /// The ally that should receive an attack-rider buff: most attacks left first,
-    /// then lowest HP as the tie-break.
+    /// How many actions left this turn the card can still amplify. Ally-targeted
+    /// buffs use the target when known, otherwise the best remaining teammate;
+    /// self/enemy cards use the acting seat (or for Oblivion, its card count).
     /// </summary>
-    internal static Creature? BestAttackRiderTarget(KernelSession session, IReadOnlyList<Creature?> targets)
+    internal static int RelevantRemaining(KernelSession session, IReadOnlyList<Player> party,
+        Player actor, CardModel card, Creature? target)
     {
+        if (KernelTemporaryBuffs.Timing(card) is not { } timing) return 0;
+        if (timing == TemporaryBuffTiming.Cards)
+            return RemainingPlayables(session, actor);
+        Func<KernelSession, Player, int> countFor = timing == TemporaryBuffTiming.Attack
+            ? RemainingAttacks
+            : RemainingBlocks;
+        if (target?.Player is { } targetAlly) return countFor(session, targetAlly);
+        if (KernelTemporaryBuffs.IsAllyTarget(card))
+            return party.Where(p => p.Creature.IsAlive).Select(p => countFor(session, p)).DefaultIfEmpty(0).Max();
+        return countFor(session, actor);
+    }
+
+    /// <summary>
+    /// The ally that should receive a one-turn buff: the one with the most actions
+    /// left of the buff's kind, then lowest HP as the tie-break.
+    /// </summary>
+    internal static Creature? BestBuffTarget(KernelSession session, IReadOnlyList<Creature?> targets,
+        TemporaryBuffTiming timing)
+    {
+        Func<KernelSession, Player, int> countFor = timing == TemporaryBuffTiming.Attack
+            ? RemainingAttacks
+            : RemainingBlocks;
         Creature? best = null;
         var bestCount = -1;
         foreach (var candidate in targets)
         {
             if (candidate is not { } target || target.Player is not { } ally) continue;
-            var count = RemainingAttacks(session, ally);
+            var count = countFor(session, ally);
             if (count > bestCount
                 || (count == bestCount && (best is null || session.Hp(target) < session.Hp(best))))
             {
@@ -458,8 +483,8 @@ public sealed class RolloutRun
     /// Cheap and evaluation-free on purpose: the moment a rollout calls the real evaluator it
     /// inherits the evaluator's cost, and the measured advantage over the search disappears.
     /// </summary>
-    private static double Score(KernelSession session, RolloutPolicyKind kind, CardModel card,
-        Creature? target, Random rng)
+    private static double Score(KernelSession session, IReadOnlyList<Player> party,
+        RolloutPolicyKind kind, Player actor, CardModel card, Creature? target, Random rng)
     {
         var damage = Variable<DamageVar>(card);
         var block = card.DynamicVars.Values.OfType<BlockVar>().Sum(v => (double)v.BaseValue);
@@ -476,13 +501,15 @@ public sealed class RolloutRun
             RolloutPolicyKind.Growth => (lethal ? 1e9 : 0) + setup * 1e6 + damage * 1e3 + block + tie,
             _ => damage + tie,
         };
-        if (IsTemporaryAllyAttackBuff(card))
+        if (KernelTemporaryBuffs.Timing(card) is not null)
         {
-            // Play it BEFORE the buffed ally's attacks. Every remaining powered attack
-            // is a poison trigger, so the rider is worth far more than an early attack;
-            // with no attacks left it is actively bad and ShouldHold will skip it.
-            var attacks = target?.Player is { } ally ? RemainingAttacks(session, ally) : 0;
-            score += attacks > 0 ? attacks * 1_000_000d : -1_000_000d;
+            // Play it BEFORE the cards it amplifies. Every remaining attack/block/card
+            // is a trigger; with none left a pure setup card is actively bad and
+            // ShouldHold will skip it.
+            var remaining = RelevantRemaining(session, party, actor, card, target);
+            score += remaining > 0
+                ? remaining * 1_000_000d
+                : KernelTemporaryBuffs.IsPureSetup(card) ? -1_000_000d : 0;
         }
         return score;
     }

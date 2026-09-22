@@ -111,15 +111,8 @@ public static class KernelTournament
             foreach (var potion in o.IncludePotions ? root.UsablePotions(player) : [])
             {
                 if (!KernelSession.CanModelPotion(potion)) continue;
-                Creature? potionTarget = null;
-                var lowestPotionTarget = int.MaxValue;
-                foreach (var candidate in root.PotionTargets(potion))
-                {
-                    if (candidate is not { } t) continue;
-                    var hp = root.Hp(t);
-                    if (hp >= lowestPotionTarget) continue;
-                    lowestPotionTarget = hp; potionTarget = t;
-                }
+                if (!PotionHasImmediateValue(root, potion)) continue;
+                var potionTarget = BestPotionTarget(root, potion);
                 // Above every card: a potion costs no energy, so it must not be crowded out of
                 // the top-K by a card that merely deals a little more damage. Whether it is
                 // actually worth spending is the ROLL-OUT's question, not this ranking's.
@@ -136,9 +129,10 @@ public static class KernelTournament
                 // One target per card: the full target space belongs to the search, and a
                 // tournament that branched on targets would cost |cards| x |enemies| rollouts.
                 Creature? target;
-                if (RolloutRun.IsTemporaryAllyAttackBuff(card))
+                if (KernelTemporaryBuffs.IsAllyTarget(card)
+                    && KernelTemporaryBuffs.Timing(card) is { } buffTiming)
                 {
-                    target = RolloutRun.BestAttackRiderTarget(root, root.Targets(card));
+                    target = RolloutRun.BestBuffTarget(root, root.Targets(card), buffTiming);
                 }
                 else
                 {
@@ -155,8 +149,8 @@ public static class KernelTournament
                 var damage = card.DynamicVars.Values.OfType<DamageVar>().Sum(v => (double)v.BaseValue);
                 var block = card.DynamicVars.Values.OfType<BlockVar>().Sum(v => (double)v.BaseValue);
                 var lethal = damage > 0 && target is not null && damage >= root.Hp(target);
-                var rider = RolloutRun.IsTemporaryAllyAttackBuff(card) && target?.Player is { } riderAlly
-                    ? RolloutRun.RemainingAttacks(root, riderAlly) * 1_000_000d
+                var rider = KernelTemporaryBuffs.Timing(card) is not null
+                    ? RolloutRun.RelevantRemaining(root, party, player, card, target) * 1_000_000d
                     : 0;
                 var role = lethal ? ActionRole.Lethal
                     : damage > 0 ? ActionRole.Damage
@@ -210,6 +204,54 @@ public static class KernelTournament
             if (chosen.Count >= Math.Max(1, topK)) break;
             else TakeFirst(_ => true);
         return chosen.Take(Math.Max(1, topK)).Select(entry => entry.Action).ToList();
+    }
+
+    /// <summary>
+    /// Whether a one-turn stat potion has anything left to amplify this turn.
+    /// Flex Potion is temporary Strength (attacks); Speed Potion is temporary
+    /// Dexterity (block cards). With no matching card left, the bottle is pure
+    /// waste and is not offered at all.
+    /// </summary>
+    private static bool PotionHasImmediateValue(KernelSession root, PotionModel potion) =>
+        potion.GetType().Name switch
+        {
+            "FlexPotion" => root.PotionTargets(potion).Any(target =>
+                target?.Player is { } ally && RolloutRun.RemainingAttacks(root, ally) > 0),
+            "SpeedPotion" => root.PotionTargets(potion).Any(target =>
+                target?.Player is { } ally && RolloutRun.RemainingBlocks(root, ally) > 0),
+            _ => true,
+        };
+
+    /// <summary>
+    /// Target for a potion. For the one-turn stat bottles this is the player with the
+    /// most matching cards left; everything else keeps the existing lowest-HP choice.
+    /// </summary>
+    private static Creature? BestPotionTarget(KernelSession root, PotionModel potion)
+    {
+        Func<Player, int>? remaining = potion.GetType().Name switch
+        {
+            "FlexPotion" => ally => RolloutRun.RemainingAttacks(root, ally),
+            "SpeedPotion" => ally => RolloutRun.RemainingBlocks(root, ally),
+            _ => null,
+        };
+        Creature? best = null;
+        var bestCount = -1;
+        foreach (var candidate in root.PotionTargets(potion))
+        {
+            if (candidate is not { } target) continue;
+            if (remaining is null || target.Player is not { } ally)
+            {
+                if (best is null || root.Hp(target) < root.Hp(best)) best = target;
+                continue;
+            }
+            var count = remaining(ally);
+            if (count > bestCount || (count == bestCount && (best is null || root.Hp(target) < root.Hp(best))))
+            {
+                best = target;
+                bestCount = count;
+            }
+        }
+        return best;
     }
 
     /// <summary>

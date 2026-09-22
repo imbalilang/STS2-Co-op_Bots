@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Logging;
+using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
@@ -55,6 +57,16 @@ internal static class BotRewardsScreenDriver
             var button = NextRewardButton(screen, hasPotionSlots);
             if (button is null)
             {
+                // The driver has taken everything it can from this screen, but the
+                // reward set is not necessarily complete: a potion with a full belt,
+                // or a card reward whose nested selection is unavailable on a mixed
+                // table, stays in the list. The native `RewardsSet.Offer` task is
+                // awaiting exactly that completion, so leaving the screen up holds
+                // the room forever — measured as the shop deadlock (Orrery/Cauldron).
+                // Non-terminal screens expose their proceed button as "Skip", and
+                // pressing it runs SkipLocalRewardsSet, which completes the task.
+                if (TryPressSkip(screen)) return true;
+
                 // SAY WHY THE REWARD IS STILL THERE. A potion button is deliberately left
                 // alone when the belt has no free slot — correct behaviour, but until now
                 // it was indistinguishable from a reward we failed to take, and the game
@@ -134,6 +146,39 @@ internal static class BotRewardsScreenDriver
         => Descendants<NRewardButton>(screen)
             .FirstOrDefault(candidate => candidate.IsEnabled && !Attempted.Contains(candidate)
                 && (candidate.Reward is not PotionReward || hasPotionSlots));
+
+    /// <summary>
+    /// Completes a non-terminal reward set whose remaining rewards this driver cannot
+    /// take. Kept as a pure predicate so the policy — skip only while a reward button
+    /// remains and a usable skip button exists — is pinned by a headless test; the
+    /// Godot lookup itself is the untestable wiring.
+    /// </summary>
+    internal static bool ShouldPressSkip(bool hasRemainingRewardButton, bool hasEnabledSkipButton, bool isTerminal)
+        => !isTerminal && hasRemainingRewardButton && hasEnabledSkipButton;
+
+    private static bool TryPressSkip(NRewardsScreen screen)
+    {
+        // Terminal reward screens (end of combat) use the same button object, and
+        // their "Skip" text is set before the reward buttons exist; BotRoomProceedDriver
+        // owns that transition and this driver must not race it. Only custom,
+        // non-terminal reward sets (Orrery/Cauldron and friends) are ours to finish.
+        var terminal = IsTerminal(screen);
+        var remaining = Descendants<NRewardButton>(screen).Any(GodotObject.IsInstanceValid);
+        var skip = Descendants<NProceedButton>(screen).FirstOrDefault(candidate =>
+            GodotObject.IsInstanceValid(candidate) && candidate.IsSkip
+            && candidate.IsEnabled && candidate.IsVisibleInTree());
+        if (!ShouldPressSkip(remaining, skip is not null, terminal)) return false;
+        skip!.ForceClick();
+        Log.Info("CoopBots rewards: pressed skip — the remaining rewards cannot be taken "
+            + "from this screen, and holding the completed task would freeze the room/shop.");
+        return true;
+    }
+
+    private static bool IsTerminal(NRewardsScreen screen)
+    {
+        var value = AccessTools.Field(typeof(NRewardsScreen), "_isTerminal")?.GetValue(screen);
+        return value is bool terminal && terminal;
+    }
 
     // Godot's own FindChildren needs a type name string; walking the tree keeps this
     // typed and independent of how the screen names its nodes.

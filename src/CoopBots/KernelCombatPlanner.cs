@@ -2593,8 +2593,12 @@ internal sealed class KernelCombatPlanner
                     // ending under the `noPotion=` label — a diagnostic that reports the wrong
                     // value is worse than none, and this one nearly shipped with exactly that bug.
                     var firstPass = tournamentFirstPass!.Record;
-                    var better = result.Record is not null
-                        && (firstPass is null || TerminalComparer.Compare(result.Record, firstPass) > 0);
+                    // A bottle is only worth spending when it turns a NON-WIN first pass
+                    // into a real victory. A first-pass null/cutoff must not make any
+                    // second-pass record "better": measured live 2026-09-22, `noPotion=none`
+                    // plus a SPEED_POTION cutoff at the end of the turn spent the bottle
+                    // after the last card, where temporary Dexterity could not do anything.
+                    var better = result.Record is { Victory: true };
                     // SAY WHAT THE SECOND PASS DID. Without this the log shows "no potion was
                     // used" and cannot distinguish "the potion pass did not run", "it ran and was
                     // no better", and "it ran, won, and the planner failed to act on it" —

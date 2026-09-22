@@ -75,7 +75,44 @@ internal static class RoomProceedScenarios
                 "a handed-over human seat already has a local chest and must not be paid twice");
         }
         finally { AutoPilot.Clear(); }
+
+        // The reward-screen driver takes every REWARD it can, but some leftover rewards
+        // cannot be taken: a potion with every belt slot full, or (on a mixed table) a
+        // card reward whose nested selection only exists behind the machine-wide selector.
+        // The native RewardsSet.Offer task is awaiting that reward set's completion, so
+        // the screen has to be finished by pressing its non-terminal Skip button or the
+        // shop/room holds forever. The policy is pure because the button lookup itself
+        // needs a live Godot scene; the guards matter: no skip when nothing remains (the
+        // screen is about to remove itself), and no skip when there is no usable skip
+        // button (a terminal reward screen's Proceed must not be pressed as a skip).
+        //
+        // CHECKED (R2, 2026-09-23): changing ShouldPressSkip to `=> hasEnabledSkipButton`
+        // turns the second assertion below red, verbatim:
+        //   System.InvalidOperationException: RoomProceed: an empty reward screen must be
+        //   left to remove itself, not skip an already completed set
+        //     at RoomProceedScenarios.Check(...) RoomProceedScenarios.cs:line 29
+        //     at RoomProceedScenarios.Run()      RoomProceedScenarios.cs:line 91
+        // Dropping the `!isTerminal` term turns the last assertion red, verbatim:
+        //   System.InvalidOperationException: RoomProceed: a terminal reward screen's
+        //   Proceed button is not a skip; never press it as one
+        //     at RoomProceedScenarios.Check(...) RoomProceedScenarios.cs:line 29
+        //     at RoomProceedScenarios.Run()      RoomProceedScenarios.cs:line 105
+        Check(BotRewardsScreenDriver.ShouldPressSkip(hasRemainingRewardButton: true, hasEnabledSkipButton: true,
+                isTerminal: false),
+            "a non-terminal reward screen with an untakeable reward and a usable Skip button must be "
+            + "completed, or RewardsSet.Offer never returns and the shop deadlocks");
+        Check(!BotRewardsScreenDriver.ShouldPressSkip(hasRemainingRewardButton: false, hasEnabledSkipButton: true,
+                isTerminal: false),
+            "an empty reward screen must be left to remove itself, not skip an already completed set");
+        Check(!BotRewardsScreenDriver.ShouldPressSkip(hasRemainingRewardButton: true, hasEnabledSkipButton: false,
+                isTerminal: false),
+            "a screen without a usable Skip button must not be skipped");
+        Check(!BotRewardsScreenDriver.ShouldPressSkip(hasRemainingRewardButton: true, hasEnabledSkipButton: true,
+                isTerminal: true),
+            "a terminal reward screen's Proceed button is not a skip; never press it as one");
+
         Console.WriteLine("PASS: treasure-room reward selection pays synthetic bots only, "
-            + "never the handed-over local seat.");
+            + "never the handed-over local seat; and a reward screen with an untakeable "
+            + "reward is completed through its Skip button, never through terminal Proceed.");
     }
 }
