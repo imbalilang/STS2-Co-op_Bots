@@ -14,6 +14,18 @@ public sealed partial class KernelSession
     private bool capturedExtraTurn;
     private string? roundBoundary;
     /// <summary>
+    /// When true, a turn-start choice this session meets is answered by the same
+    /// automatic-policy shape the rollout's card choices already use, instead of
+    /// failing closed. Rollouts need this: `Tools of the Trade` (and its family)
+    /// triggers a discard at the start of the next player turn, and a fail-closed
+    /// boundary there truncates every line at the same place — measured in the
+    /// 2026-09-22 live run, 23 of 56 final-boss decisions stopped exactly there.
+    ///
+    /// The planning search keeps this false: a committed plan must record the
+    /// actual choice, and a default guess is not a plan.
+    /// </summary>
+    internal bool AutoResolveTurnStartChoices { get; set; }
+    /// <summary>
     /// WHICH failure inside the current step produced the boundary. `round-pending-choice`
     /// alone said a turn boundary failed closed and nothing about where; measured live
     /// 2026-09-21 the site label narrowed a lost run's truncations to `@enemy-phase`, and
@@ -126,7 +138,8 @@ public sealed partial class KernelSession
     // auto-pre-play. Any step that needs a choice we cannot answer fails closed.
     private bool StartNextPlayerTurn(Player[] players)
     {
-        var choices = TurnStartChoiceCursor.ForAutomaticPolicy(_ => null);
+        var choices = TurnStartChoiceCursor.ForAutomaticPolicy(request =>
+            AutoResolveTurnStartChoices ? AutomaticTurnStartChoice(request) : null);
         Combat.BeginActionChoices(choices);
         try
         {
@@ -194,6 +207,25 @@ public sealed partial class KernelSession
             return !Combat.HasPendingChoice;
         }
         finally { Combat.EndActionChoices(); }
+    }
+
+    /// <summary>
+    /// Deterministic default answer for a turn-start choice during a rollout.
+    ///
+    /// The request always carries the spec its producer built (`ResolvePileDiscard`,
+    /// `Resolve`, `ResolveGeneratedToHand` all set it). A request without a spec is left
+    /// unanswered, so this can only turn a modeled choice into a modeled default — it
+    /// cannot invent an answer for a mechanism the engine did not describe.
+    /// </summary>
+    private PlanCardChoice? AutomaticTurnStartChoice(TurnStartChoiceRequest request)
+    {
+        if (request.Spec is not { } spec) return null;
+        return CardChoiceSupport.BuildAutomaticPolicyChoice(spec) with
+        {
+            SourceId = request.SourceId,
+            ContextId = request.ContextId,
+            Timing = request.Timing,
+        };
     }
 
     /// <summary>

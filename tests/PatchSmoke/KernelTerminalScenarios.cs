@@ -34,18 +34,29 @@ internal static class KernelTerminalScenarios
         ObjectiveConfig? config = null) =>
         Check(TerminalComparer.Compare(a, b, config) > 0, why);
 
-    // (1) A victory the simulation produced outranks a wipe, and both outrank a cutoff —
-    // regardless of how much HP each one happens to leave behind. This is the whole reason
-    // the order is lexicographic rather than a weighted sum: no HP total may buy a defeat.
+    // (1) A victory the simulation produced outranks every non-victory, regardless of HP.
+    // Between the two non-victory categories, a cutoff (UNKNOWN) now outranks a verified
+    // wipe (a known fact): the 2026-09-22 final boss had 32 WIPE and 23 pending-choice
+    // decisions, and the old order made the tournament choose a known losing line over the
+    // unmodeled ones. "截断不算团灭" means it must not be scored as a loss — and that includes
+    // not losing to one.
+    //
+    // CHECKED (R2) 2026-09-22: restoring `Tier { Cutoff = 0, VerifiedDefeat = 1 }` turns
+    // the third assertion red:
+    //   System.Exception: an unfinished line must not be ranked below a verified defeat;
+    //   the simulator cannot see the rest of it, so preferring the wipe turns a coverage
+    //   hole into a deliberately losing move.
     private static void VictoryBeatsEverything()
     {
         Better(Win(1, 1, 1, 1), Wipe(80, 80, 80, 80),
             "a bare victory must outrank a full-HP wipe.");
-        Better(Wipe(1, 1, 1, 1), Cutoff("step-cap", 80, 80, 80, 80),
-            "a verified wipe must outrank a cutoff that merely looks healthy.");
         Better(Win(1, 1, 1, 1), Cutoff("step-cap", 99, 99, 99, 99),
             "a victory must outrank a cutoff with perfect HP.");
-        Console.WriteLine("PASS: terminal ranking is victory > verified defeat > cutoff, and no "
+        Better(Cutoff("step-cap", 80, 80, 80, 80), Wipe(1, 1, 1, 1),
+            "an unfinished line must not be ranked below a verified defeat; the simulator "
+            + "cannot see the rest of it, so preferring the wipe turns a coverage hole into "
+            + "a deliberately losing move.");
+        Console.WriteLine("PASS: terminal ranking is victory > cutoff > verified defeat, and no "
             + "amount of remaining HP lets a lesser ending outrank a greater one.");
     }
 

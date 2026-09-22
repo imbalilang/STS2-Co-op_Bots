@@ -29,6 +29,9 @@ internal static class KernelRolloutScenarios
     internal static void Run()
     {
         TournamentDecisionReadsTheCurrentBoard();
+        SlicingDoesNotChangeTheAnswer();
+        ABudgetBindsInsideOneAdvance();
+        ParallelRolloutsMatchSequentialOnes();
         ChoiceCardsRemainPlayable();
         PortfolioStartsEachPolicyFromTheSamePosition();
         EveryPolicyReachesARealEnding();
@@ -38,6 +41,8 @@ internal static class KernelRolloutScenarios
         TheTournamentAlwaysReturnsALegalFirstAction();
         TheTournamentLeavesTheRootUntouched();
         TheTournamentPicksTheBestEndingItFound();
+        DeadlineCoverageKeepsNonDamageCandidates();
+        ToolsOfTheTradeDoesNotTruncateRollout();
         TheBoundaryNamesThePendingChoice();
         AnUnresolvedBoardDeclinesInsteadOfThrowing();
     }
@@ -50,14 +55,214 @@ internal static class KernelRolloutScenarios
         var (oldParty, oldCombat) = Board("TOURNAMENT-STALE");
         var (party, combat) = Board("TOURNAMENT-CURRENT");
         var planner = new KernelCombatPlanner();
-        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        typeof(KernelCombatPlanner).GetField("rootSession", flags)!.SetValue(planner, KernelSession.Capture(oldCombat));
-        var args = new object?[] { combat, party, null };
-        var accepted = (bool)typeof(KernelCombatPlanner).GetMethod("TryTournamentDecision", flags)!.Invoke(planner, args)!;
-        Check(accepted && args[2] is TeamCombatPlanner.Decision decision && party.Contains(decision.Player),
+        typeof(KernelCombatPlanner).GetField("rootSession", Flags)!.SetValue(planner, KernelSession.Capture(oldCombat));
+        var decided = DriveTournament(planner, combat, party, out var decision);
+        Check(decided && decision is not null && party.Contains(decision.Player),
             "tournament must decide from the current combat, not a cached search root");
         Console.WriteLine("PASS: tournament decisions capture the current combat instead of reusing a stale search root.");
     }
+
+    private static readonly System.Reflection.BindingFlags Flags =
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+
+    // RECORD `==` IS NOT ENOUGH HERE. `TerminalRecord.PostCombatHp` (and Action's Choices) are
+    // IReadOnlyList fields, and record equality compares those by REFERENCE — two runs that
+    // reached the same ending are not `==`. An assertion that fails on identity would have said
+    // nothing about slicing, so compare the fields that carry the answer.
+    private static bool SameEnding(TerminalRecord? a, TerminalRecord? b)
+        => ReferenceEquals(a, b) || (a is not null && b is not null
+            && a.Victory == b.Victory && a.Kind == b.Kind && a.CutoffReason == b.CutoffReason
+            && a.IrreversibleLoss == b.IrreversibleLoss && a.ResourcesConsumed == b.ResourcesConsumed
+            && a.PostCombatHp.SequenceEqual(b.PostCombatHp));
+
+    /// <summary>
+    /// The action as a reader needs it: WHICH seat plays WHICH card at WHAT. The card's name alone
+    /// is not enough — two seats playing the same card at the same target look identical until the
+    /// seat is on the line, and telling those apart is exactly the point of the comparison.
+    /// </summary>
+    private static string Label(KernelTeamSearch.Action? a)
+        => a is null ? "none"
+            : $"{a.Card?.Id.Entry ?? "end-turn"}@{a.Player.NetId}->{a.Target?.CombatId?.ToString() ?? "-"}";
+
+    private static bool SameAction(KernelTeamSearch.Action? a, KernelTeamSearch.Action? b)
+        => ReferenceEquals(a, b) || (a is not null && b is not null
+            && ReferenceEquals(a.Player, b.Player) && ReferenceEquals(a.Card, b.Card)
+            && ReferenceEquals(a.Target, b.Target) && ReferenceEquals(a.Potion, b.Potion)
+            && a.EndTurn == b.EndTurn && a.CardStateKey == b.CardStateKey
+            && a.CardStateOccurrence == b.CardStateOccurrence
+            && (a.Choices ?? []).SequenceEqual(b.Choices ?? [])
+            && (a.ChoiceOrdinals ?? []).SequenceEqual(b.ChoiceOrdinals ?? []));
+
+    /// <summary>
+    /// Drive the planner's tournament the way BotRuntime does: one call per "frame", repeating
+    /// while it answers Pending. The tournament used to answer inside a single call — the frame
+    /// loop IS the change under test, so every scenario that reaches it goes through here.
+    /// </summary>
+    private static bool DriveTournament(KernelCombatPlanner planner, CombatState combat,
+        IReadOnlyList<Player> party, out TeamCombatPlanner.Decision? decision, string point = "test-point")
+    {
+        var method = typeof(KernelCombatPlanner).GetMethod("TryTournamentDecision", Flags)!;
+        decision = null;
+        // A FRAME IS ~16 ms, NOT AN ITERATION. Once the tournament went parallel its workers run
+        // at BelowNormal on their own threads, so a tight counting loop burns its whole budget in
+        // milliseconds and then reports "never finished" while the rollouts are still running —
+        // measured 2026-09-21, that failed the kernel gate. Sleep between polls, and bound the
+        // wait by the WALL CLOCK rather than by a count that means nothing here.
+        var deadline = Environment.TickCount64 + 60_000;
+        while (Environment.TickCount64 < deadline)
+        {
+            var args = new object?[] { combat, party, point, null };
+            var outcome = method.Invoke(planner, args)!.ToString()!;
+            if (outcome != "Pending")
+            {
+                decision = args[3] as TeamCombatPlanner.Decision;
+                return outcome == "Decided";
+            }
+            Thread.Sleep(1);
+        }
+        throw new InvalidOperationException("Tournament: the sliced tournament never finished.");
+    }
+
+    // CHECKED (R2) 2026-09-21: deleting the `if (watch.Elapsed >= slice) break;` line from
+    // TournamentRun.Advance turns this red, verbatim:
+    //
+    //   System.Exception: the sliced run must have taken more than one Advance; it is not
+    //   actually sliced
+    //      at KernelRolloutScenarios.SlicingDoesNotChangeTheAnswer() ... line 110
+    //      at CooperativeScenarios.Run() ... line 309
+    //
+    // THE ASSERTION UNDER THAT MUTATION. Slicing must change WHEN the tournament computes, never
+    // WHAT it computes — fixing the animation must not cost decision quality. The budget here is
+    // far above what the fixture can spend, so the deadline never binds and both runs execute
+    // every candidate: same count, same order, same winner. That makes it a deterministic
+    // equality rather than a timing race.
+    private static void SlicingDoesNotChangeTheAnswer()
+    {
+        var (party, combat) = Board("SLICING-EQUIVALENCE");
+        var root = KernelSession.Capture(combat);
+        var options = new TournamentOptions(TopK: 4,
+            Rollout: new RolloutOptions(RolloutPolicyKind.Kill, Seed: combat.RoundNumber),
+            IncludePotions: true);
+
+        var whole = KernelTournament.Run(root, party, party, options, budgetMs: 1_000_000);
+
+        // 2 ms is smaller than one rollout (~27 ms), so the state machine has to park and resume
+        // in the MIDDLE of a candidate rather than only between candidates.
+        var sliced = new TournamentRun(root, party, party, options, budgetMs: 1_000_000);
+        var frames = 0;
+        while (!sliced.Advance(TimeSpan.FromMilliseconds(2))) frames++;
+        var result = sliced.Result!;
+
+        Check(frames > 1, "the sliced run must have taken more than one Advance; it is not actually sliced");
+        Check(result.Rollouts == whole.Rollouts,
+            $"slicing must not change how many rollouts ran (whole={whole.Rollouts} sliced={result.Rollouts})");
+        Check(result.Cutoffs == whole.Cutoffs,
+            $"slicing must not change the cutoff count (whole={whole.Cutoffs} sliced={result.Cutoffs})");
+        Check(result.StopReason == whole.StopReason,
+            $"slicing must not change the stop reason (whole={whole.StopReason} sliced={result.StopReason})");
+        Check(SameAction(result.FirstAction, whole.FirstAction),
+            $"slicing must not change the chosen action (whole={whole.FirstAction?.Card?.Id.Entry ?? "end-turn"} "
+            + $"sliced={result.FirstAction?.Card?.Id.Entry ?? "end-turn"})");
+        Check(SameEnding(result.Record, whole.Record),
+            $"slicing must not change the ending the tournament picked "
+            + $"(whole hp={string.Join('/', whole.Record?.PostCombatHp ?? [])} "
+            + $"sliced hp={string.Join('/', result.Record?.PostCombatHp ?? [])})");
+
+        Console.WriteLine($"PASS: a sliced tournament reaches the same answer as the one-shot run "
+            + $"(rollouts={whole.Rollouts}, frames={frames}, action={whole.FirstAction?.Card?.Id.Entry ?? "end-turn"}, "
+            + $"stop={whole.StopReason}).");
+    }
+
+    // THE PROBE THAT HAD TO COME FIRST.
+    //
+    // Parallelising the tournament is only legitimate if N rollouts running at once reach the
+    // same answers as N rollouts running one after another. The engine says this is not free —
+    // "A parent simulator cannot be forked concurrently: prediction history seals its mutable
+    // tail and several COW containers publish a shared bit during Fork" — and that warning is
+    // the whole reason the shape is "fork on the caller's thread, hand out private forks".
+    //
+    // A budget far above what the fixture can spend keeps the deadline out of it, so both runs
+    // execute every candidate and this is an equality rather than a timing race.
+    //
+    // CHECKED (R2) 2026-09-21: consuming the lanes in REVERSE order (completion order instead of
+    // launch order, which is what a naive `foreach (lane in ...)` over a completed set gives you)
+    // turns this red, verbatim:
+    //
+    //   System.Exception: parallel rollouts must pick the same action
+    //   (sequential=STRIKE_IRONCLAD@76561198109201343->0 parallel=STRIKE_IRONCLAD@12716757972810793217->0)
+    //      at KernelRolloutScenarios.ParallelRolloutsMatchSequentialOnes() ... line 188
+    //
+    // Note the card NAME is identical on both sides — the seat is what moved. That is why the
+    // comparison is on player AND card AND target, not on the card's id.
+    private static void ParallelRolloutsMatchSequentialOnes()
+    {
+        var (party, combat) = Board("PARALLEL-EQUIVALENCE");
+        var root = KernelSession.Capture(combat);
+        var options = new TournamentOptions(TopK: 4,
+            Rollout: new RolloutOptions(RolloutPolicyKind.Kill, Seed: combat.RoundNumber),
+            IncludePotions: true);
+
+        var sequential = KernelTournament.Run(root, party, party,
+            options with { MaxDegreeOfParallelism = 1 }, budgetMs: 1_000_000);
+        var parallel = KernelTournament.Run(root, party, party,
+            options with { MaxDegreeOfParallelism = 4 }, budgetMs: 1_000_000);
+
+        Check(parallel.Rollouts == sequential.Rollouts,
+            $"parallel rollouts must run the same work (sequential={sequential.Rollouts} parallel={parallel.Rollouts})");
+        Check(parallel.Cutoffs == sequential.Cutoffs,
+            $"cutoff count must not depend on parallelism (sequential={sequential.Cutoffs} parallel={parallel.Cutoffs})");
+        Check(parallel.StopReason == sequential.StopReason,
+            $"stop reason must not depend on parallelism (sequential={sequential.StopReason} parallel={parallel.StopReason})");
+        Check(SameAction(parallel.FirstAction, sequential.FirstAction),
+            $"parallel rollouts must pick the same action (sequential={Label(sequential.FirstAction)} "
+            + $"parallel={Label(parallel.FirstAction)})");
+        Check(SameEnding(parallel.Record, sequential.Record),
+            $"parallel rollouts must reach the same ending (sequential hp={string.Join('/', sequential.Record?.PostCombatHp ?? [])} "
+            + $"parallel hp={string.Join('/', parallel.Record?.PostCombatHp ?? [])})");
+
+        Console.WriteLine($"PASS: 4 rollouts at once reach the same answer as 1 at a time "
+            + $"(rollouts={sequential.Rollouts}, action={sequential.FirstAction?.Card?.Id.Entry ?? "end-turn"}, "
+            + $"stop={sequential.StopReason}).");
+    }
+
+    // THE BUDGET MUST COUNT THE TIME THE CURRENT Advance IS SPENDING.
+    //
+    // `computeMs` only folds in an Advance when that Advance RETURNS, so on its own it is stale
+    // for the whole of a call. The one-shot Run passes a single enormous slice, so a budget
+    // checked against the stale value never trips at all — every non-sliced caller would quietly
+    // stop honouring its deadline. `BudgetSpent` therefore adds the running stopwatch.
+    //
+    // CHECKED (R2) 2026-09-21: dropping `+ watch.Elapsed.TotalMilliseconds` from BudgetSpent
+    // turns this red, verbatim:
+    //
+    //   System.Exception: a 1 ms budget with no reserve must bind
+    //   (stop=top-k-exhausted, rollouts=18)
+    //      at KernelRolloutScenarios.ABudgetBindsInsideOneAdvance() ... line 179
+    //
+    // 18 rollouts is "every candidate" — i.e. the deadline never fired at all, which is exactly
+    // the bug this guards.
+    private static void ABudgetBindsInsideOneAdvance()
+    {
+        var (party, combat) = Board("BUDGET-INSIDE-ADVANCE");
+        var root = KernelSession.Capture(combat);
+        // ReserveMs 0 so the very first rollout is enough to blow a 1 ms budget; a default
+        // 300 ms reserve would let the whole fixture through and prove nothing.
+        var options = new TournamentOptions(TopK: 6, ReserveMs: 0,
+            Rollout: new RolloutOptions(RolloutPolicyKind.Kill, Seed: 1), IncludePotions: false);
+
+        var capped = KernelTournament.Run(root, party, party, options, budgetMs: 1);
+        var uncapped = KernelTournament.Run(root, party, party, options, budgetMs: 1_000_000);
+
+        Check(uncapped.Rollouts > 1,
+            $"the fixture must offer more than one rollout or this proves nothing (got {uncapped.Rollouts})");
+        Check(capped.StopReason == "deadline",
+            $"a 1 ms budget with no reserve must bind (stop={capped.StopReason}, rollouts={capped.Rollouts})");
+        Check(capped.Rollouts < uncapped.Rollouts,
+            $"the budget must cut the run short (capped={capped.Rollouts} uncapped={uncapped.Rollouts})");
+        Console.WriteLine($"PASS: the deadline binds inside a single Advance "
+            + $"(capped={capped.Rollouts} rollouts/{capped.StopReason}, uncapped={uncapped.Rollouts}).");
+    }
+
 
     // R2 2026-09-21: disable the portfolio -> exit 1:
     // "portfolio must match the best independently evaluated policy from the same opening"
@@ -137,6 +342,55 @@ internal static class KernelRolloutScenarios
             "the tournament must return no action for a board it cannot fork, not a fabricated one.");
         Console.WriteLine("PASS: a half-resolved board reports CanFork=false and the tournament "
             + "declines on it instead of throwing, so the fallback can stay cheap.");
+    }
+
+    // CHECKED (R2) 2026-09-22: removing the Block role from the coverage list
+    // (`ActionRole.Damage, ActionRole.Block,` -> `ActionRole.Damage,`) turns this red:
+    //   System.Exception: a deadline-shortened top-K must still contain a block card;
+    //   damage-only ordering would return STRIKE_IRONCLAD,STRIKE_IRONCLAD,STRIKE_IRONCLAD,
+    //   STRIKE_IRONCLAD; hand=...,DEFEND_IRONCLAD
+    // The 2026-09-22 live run stopped at `deadline` on 707/1326 decisions (median 14
+    // rollouts ≈ 5 first actions), so the pre-ranking was the actual policy in those fights.
+    private static void DeadlineCoverageKeepsNonDamageCandidates()
+    {
+        var (party, combat) = Board("DEADLINE-COVERAGE");
+        foreach (var p in party)
+            p.PlayerCombatState!.Hand.AddInternal(combat.CreateCard<DefendIronclad>(p));
+        var root = KernelSession.Capture(combat);
+        var first = KernelTournament.FirstActions(root, party, topK: 4,
+            new TournamentOptions(TopK: 4, IncludePotions: false));
+        Check(first.Any(action => action.Card is DefendIronclad),
+            "a deadline-shortened top-K must still contain a block card; damage-only ordering "
+            + $"would return {string.Join(",", first.Select(a => a.Card?.Id.Entry ?? "end-turn"))}; "
+            + $"hand={string.Join(",", root.Hand(party[0]).Select(c => c.Id.Entry))}");
+        Console.WriteLine("PASS: the tournament's candidate list covers block/power roles before "
+            + "the deadline cuts it to the biggest attacks.");
+    }
+
+    // CHECKED (R2) 2026-09-22: reverting the rollout's automatic turn-start choice
+    // (`TurnStartChoiceCursor.ForAutomaticPolicy(request => null)`) turns this red:
+    //   System.Exception: Tools of the Trade must resolve its start-of-turn discard, not
+    //   truncate the rollout
+    //   (stop=stuck:round-pending-choice:TOOLS_OF_THE_TRADE_POWER@start-next-player-turn).
+    // The same shape produced 23/56 pending-choice decisions in the live final boss.
+    private static void ToolsOfTheTradeDoesNotTruncateRollout()
+    {
+        var (party, combat) = Board("TOOLS-OF-THE-TRADE");
+        var owner = party[0];
+        foreach (var card in owner.PlayerCombatState!.Hand.Cards.ToArray())
+            owner.PlayerCombatState.Hand.RemoveInternal(card);
+        owner.PlayerCombatState.Hand.AddInternal(combat.CreateCard<ToolsOfTheTrade>(owner));
+        var root = KernelSession.Capture(combat);
+        var outcome = KernelRollout.Run(root.Fork(), party, party,
+            new RolloutOptions(RolloutPolicyKind.Kill, MaxRounds: 20, Seed: 1));
+        Check(!outcome.StopReason.Contains("TOOLS_OF_THE_TRADE_POWER", StringComparison.Ordinal),
+            "Tools of the Trade must resolve its start-of-turn discard, not truncate the "
+            + $"rollout (stop={outcome.StopReason}).");
+        Check(outcome.Terminal && outcome.Victory,
+            "the other three seats must still be able to finish the fight "
+            + $"(stop={outcome.StopReason}, victory={outcome.Victory}).");
+        Console.WriteLine("PASS: a Tools of the Trade start-of-turn discard is answered by the "
+            + "rollout's automatic policy; the line reaches the real ending.");
     }
 
     // (8) A turn-boundary truncation must say WHICH pending choice stopped it. The bare

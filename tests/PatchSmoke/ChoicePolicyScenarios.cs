@@ -83,7 +83,15 @@ internal static class ChoicePolicyScenarios
             + "kernel suite on the segmented search it guards.");
     }
 
-    /// <summary>Poll once with the override in place and read back what decided.</summary>
+    /// <summary>
+    /// Poll with the override in place and read back what decided.
+    ///
+    /// THE TOURNAMENT IS SLICED NOW, so one Poll is one FRAME and its answer arrives across
+    /// several. Drive it the way BotRuntime does — but ONLY while the tournament is what is
+    /// running: the segmented search also answers Pending, and its opening budget is minutes,
+    /// which this scenario must not spend (its mixed-table assertion is deliberately satisfied
+    /// by "the tournament did not decide").
+    /// </summary>
     private static TeamCombatPlanner.Decision? Decide(BoardFixture fixture, bool? overrideValue, out string reason)
     {
         var previous = KernelCombatPlanner.TournamentOverride;
@@ -95,8 +103,22 @@ internal static class ChoicePolicyScenarios
                 Rollout: new RolloutOptions(RolloutPolicyKind.Kill, Seed: fixture.Combat.RoundNumber), IncludePotions: false), 1200);
             Console.WriteLine($"PROBE2 canFork={root!.CanFork} party={root.Party.Count} first={res.FirstAction?.Card?.Id.Entry ?? "null"} stop={res.StopReason} rollouts={res.Rollouts}");
             var planner = new KernelCombatPlanner();
+            var drives = KernelCombatPlanner.TournamentDrives(fixture.Combat);
             var status = planner.Poll(fixture.Combat, fixture.Party, 0, null, false,
                 BotDifficulty.Pro, out var decision);
+            // A FRAME IS ~16 ms, NOT AN ITERATION — the parallel tournament's workers run at
+            // BelowNormal on their own threads, so polling in a tight counting loop would exhaust
+            // it before a single rollout finished. Sleep, and bound by the wall clock.
+            var deadline = Environment.TickCount64 + 60_000;
+            while (status == KernelCombatPlanner.Status.Pending && drives
+                   && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(1);
+                status = planner.Poll(fixture.Combat, fixture.Party, 0, null, false,
+                    BotDifficulty.Pro, out decision);
+            }
+            if (status == KernelCombatPlanner.Status.Pending && drives)
+                throw new InvalidOperationException("ChoicePolicy: the sliced tournament never finished.");
             reason = decision?.Move.Reason ?? $"no-decision/{status}";
             return decision;
         }

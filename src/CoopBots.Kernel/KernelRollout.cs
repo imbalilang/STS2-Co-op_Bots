@@ -1,4 +1,4 @@
-﻿using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
@@ -70,76 +70,197 @@ public sealed record RolloutOutcome(
 /// </summary>
 public static class KernelRollout
 {
+    /// <summary>
+    /// Run one rollout to its end. The whole fight happens inside this call — for the live
+    /// planner use <see cref="RolloutRun"/> instead, which does one action per Step so the
+    /// main thread can return to the frame in between (see its remarks).
+    /// </summary>
     public static RolloutOutcome Run(KernelSession session, IReadOnlyList<Player> party,
         IReadOnlyList<Player> actors, RolloutOptions? options = null)
     {
-        var o = options ?? new RolloutOptions();
-        var driven = actors.ToHashSet();
-        var plannerRng = new Random(o.Seed);
-        var actions = new List<KernelTeamSearch.Action>();
-        var candidates = new List<(CardModel Card, Creature? Target, string Key, int Occurrence, double Score)>();
-        var recentStates = new Queue<string>();
-        var steps = 0;
+        var run = new RolloutRun(session, party, actors, options);
+        while (!run.Done) run.Step();
+        return run.Result!;
+    }
+}
 
-        while (true)
-        {
-            if (session.HasTerminal)
-                return new RolloutOutcome(true, session.HasWon, session.HasWon ? "victory" : "wipe",
-                    actions, steps, session.RoundsAdvanced, Record(session, party, true, ""));
-            if (steps >= o.MaxSteps) return Cutoff("step-cap", actions, steps, session, party, o);
-            if (session.RoundsAdvanced >= o.MaxRounds) return Cutoff("round-cap", actions, steps, session, party, o);
+/// <summary>
+/// A rollout that can be advanced ONE ACTION at a time.
+///
+/// WHY THIS EXISTS: a rollout is ~27 ms, and the tournament runs ~18 of them per bot
+/// decision. Run to completion in one call that is ~500-1200 ms of uninterrupted work on
+/// Godot's main thread, which is exactly the length of the card-play animation — so the
+/// animation froze mid-flight and the mod looked like it had a bug (measured live
+/// 2026-09-22: `[ActionExecutor] Completed execution of action` immediately followed by
+/// `decision-ms=1003.1`, with the visual tail of that card still playing).
+///
+/// One Step is one card play or one end-turn, well under a millisecond, so the caller can
+/// spend a slice of each frame on it and let the frame finish. The fight is simulated by
+/// exactly the same code in exactly the same order, so a sliced run reaches the same ending
+/// as <see cref="KernelRollout.Run"/> — the caller controls WHEN the work happens, never WHAT.
+/// </summary>
+public sealed class RolloutRun
+{
+    private KernelSession session;
+    private readonly IReadOnlyList<Player> party;
+    private readonly HashSet<Player> driven;
+    private readonly Random plannerRng;
+    private readonly RolloutOptions o;
+    private readonly List<KernelTeamSearch.Action> actions = new();
+    private readonly List<(CardModel Card, Creature? Target, string Key, int Occurrence, double Score)> candidates = new();
+    private readonly Queue<string> recentStates = new();
+    private int steps;
 
-            var acted = false;
-            var stuck = "no-actor";
-            foreach (var p in party)
-            {
-                if (!session.CanAct(p)) continue;
-                if (!driven.Contains(p))
-                {
-                    // A seat this policy does not drive — a human, in mixed play. The plan's
-                    // "player does nothing" stress scenario (§08): end the seat's turn
-                    // rather than inventing an action on a human's behalf. A real causal
-                    // player model replaces this, and that is P4, not P1.
-                    if (session.EndTurn(p, o.MaxRounds, out _)) { steps++; acted = true; }
-                    else stuck = "undelegated-seat-cannot-end";
-                    break;
-                }
-                if (TryPlay(ref session, p, o, plannerRng, candidates, actions, ref steps))
-                {
-                    acted = true;
-                    break;
-                }
-                if (session.EndTurn(p, o.MaxRounds, out var endBoundary))
-                {
-                    actions.Add(new KernelTeamSearch.Action(p, null, null, EndTurn: true));
-                    steps++;
-                    acted = true;
-                    break;
-                }
-                // Neither playable nor endable: a pending choice or an unsupported rule.
-                // NAME it — a cutoff that cannot say why is the failure mode this project
-                // has already been burned by twice (R5 / R5c).
-                stuck = "stuck:" + endBoundary;
-                break;
-            }
-            if (!acted) return Cutoff(stuck, actions, steps, session, party, o);
+    public RolloutOutcome? Result { get; private set; }
+    public bool Done => Result is not null;
 
-            // Cycle guard. A repeated position is NOT a game-rule defeat (the plan says so
-            // explicitly) and the policy's own tie-break stream is part of what makes it
-            // repeat, so the guard stays a cutoff. The window is small on purpose: a
-            // long fight legitimately revisits shapes and only a tight loop is a loop.
-            var key = session.CompactStateKey();
-            recentStates.Enqueue(key);
-            if (recentStates.Count > 12) recentStates.Dequeue();
-            if (recentStates.Count(r => r == key) >= 4)
-                return Cutoff("cycle", actions, steps, session, party, o);
-        }
+    internal RolloutRun(KernelSession session, IReadOnlyList<Player> party,
+        IReadOnlyList<Player> actors, RolloutOptions? options)
+    {
+        this.session = session;
+        // A rollout is a prediction, not a committed plan: a start-of-turn choice
+        // (Tools of the Trade, Tyranny, …) must not truncate the line at its first
+        // turn boundary. The planning search keeps this false and records the choice.
+        session.AutoResolveTurnStartChoices = true;
+        this.party = party;
+        o = options ?? new RolloutOptions();
+        driven = actors.ToHashSet();
+        plannerRng = new Random(o.Seed);
     }
 
-    private static RolloutOutcome Cutoff(string reason, List<KernelTeamSearch.Action> actions, int steps,
-        KernelSession session, IReadOnlyList<Player> party, RolloutOptions o) =>
+    /// <summary>
+    /// One action of the simulated fight: play one card for one seat, or end one seat's turn.
+    /// Repeat until <see cref="Done"/>. Safe to call after Done (it does nothing).
+    /// </summary>
+    public void Step()
+    {
+        if (Done) return;
+
+        if (session.HasTerminal)
+        {
+            Result = new RolloutOutcome(true, session.HasWon, session.HasWon ? "victory" : "wipe",
+                actions, steps, session.RoundsAdvanced, Record(session, party, true, ""));
+            return;
+        }
+        if (steps >= o.MaxSteps) { Result = Cutoff("step-cap"); return; }
+        if (session.RoundsAdvanced >= o.MaxRounds) { Result = Cutoff("round-cap"); return; }
+
+        var acted = false;
+        var stuck = "no-actor";
+        foreach (var p in party)
+        {
+            if (!session.CanAct(p)) continue;
+            if (!driven.Contains(p))
+            {
+                // A seat this policy does not drive — a human, in mixed play. The plan's
+                // "player does nothing" stress scenario (§08): end the seat's turn
+                // rather than inventing an action on a human's behalf. A real causal
+                // player model replaces this, and that is P4, not P1.
+                if (session.EndTurn(p, o.MaxRounds, out _)) { steps++; acted = true; }
+                else stuck = "undelegated-seat-cannot-end";
+                break;
+            }
+            if (TryPlay(p))
+            {
+                acted = true;
+                break;
+            }
+            if (session.EndTurn(p, o.MaxRounds, out var endBoundary))
+            {
+                actions.Add(new KernelTeamSearch.Action(p, null, null, EndTurn: true));
+                steps++;
+                acted = true;
+                break;
+            }
+            // Neither playable nor endable: a pending choice or an unsupported rule.
+            // NAME it — a cutoff that cannot say why is the failure mode this project
+            // has already been burned by twice (R5 / R5c).
+            stuck = "stuck:" + endBoundary;
+            break;
+        }
+        if (!acted) { Result = Cutoff(stuck); return; }
+
+        // Cycle guard. A repeated position is NOT a game-rule defeat (the plan says so
+        // explicitly) and the policy's own tie-break stream is part of what makes it
+        // repeat, so the guard stays a cutoff. The window is small on purpose: a
+        // long fight legitimately revisits shapes and only a tight loop is a loop.
+        var key = session.CompactStateKey();
+        recentStates.Enqueue(key);
+        if (recentStates.Count > 12) recentStates.Dequeue();
+        if (recentStates.Count(r => r == key) >= 4) Result = Cutoff("cycle");
+    }
+
+    private RolloutOutcome Cutoff(string reason) =>
         new(false, false, reason, actions, steps, session.RoundsAdvanced,
             Record(session, party, false, reason));
+
+    /// <summary>
+    /// Play the policy's best card for one seat. Tries candidates in descending score order
+    /// rather than only the top one: a card can be playable by the cheap predicate and still
+    /// be refused by the simulator (a pending choice, a targeting rule), and falling through
+    /// to the next-best card is both cheaper and truer than ending the turn on it.
+    /// </summary>
+    private bool TryPlay(Player player)
+    {
+        // One Hand() call, not three. Hand() materialises a fresh array per call, and this
+        // method runs once per action of a ~220-action fight; the first version measured
+        // 0.053 MB/step against 0.009 for a loop that skipped the bookkeeping, and this is
+        // where the difference was. A rollout only earns its keep if it stays cheap.
+        var seenCardStates = new Dictionary<string, int>(StringComparer.Ordinal);
+        candidates.Clear();
+        foreach (var card in session.Hand(player))
+        {
+            var key = Vendor.CardChoiceSupport.ChoiceCardKey(card);
+            var occurrence = seenCardStates.GetValueOrDefault(key);
+            seenCardStates[key] = occurrence + 1;
+            if (!session.CanPlay(card)) continue;
+            var targets = session.Targets(card);
+            // One target per card is enough for a baseline policy. The full target space is
+            // the search's job; a rollout that branched on targets would stop being cheap.
+            // Nulls are skipped rather than ordered around: Targets may be non-empty and
+            // entirely null for a non-targeted card, and First() on that throws.
+            Creature? target = null;
+            var lowest = int.MaxValue;
+            for (var i = 0; i < targets.Count; i++)
+            {
+                if (targets[i] is not { } t) continue;
+                var hp = session.Hp(t);
+                if (hp >= lowest) continue;
+                lowest = hp; target = t;
+            }
+            candidates.Add((card, target, key, occurrence, Score(session, o.Policy, card, target, plannerRng)));
+        }
+        if (candidates.Count == 0) return false;
+
+        // Try cards best-first without sorting: the first candidate almost always succeeds,
+        // so an OrderByDescending per step is pure allocation for a result nobody reads.
+        // Retrying a card that the simulator refuses means "clear the best, take the next".
+        while (candidates.Count > 0)
+        {
+            var pick = 0;
+            for (var i = 1; i < candidates.Count; i++)
+                if (candidates[i].Score > candidates[pick].Score) pick = i;
+            var (card, target, key, occurrence, _) = candidates[pick];
+            // Resolve on a settled fork BEFORE attempting Play. A failed Play poisons its
+            // session, so trying CardBranches afterwards can never recover a pending choice.
+            // Keeping the parent also lets us skip an unsupported card without losing the line.
+            var resolved = session.CardBranches(card, target, maximumBranches: 1)
+                .FirstOrDefault(branch => branch.Boundary.Length == 0);
+            if (resolved is not null)
+            {
+                session = resolved.State;
+                session.AutoResolveTurnStartChoices = true;
+                actions.Add(new KernelTeamSearch.Action(player, card, target,
+                    Choices: resolved.Choices,
+                    ChoiceOrdinals: resolved.ChoiceOrdinals,
+                    CardStateKey: key, CardStateOccurrence: occurrence));
+                steps++;
+                return true;
+            }
+            candidates.RemoveAt(pick);
+        }
+        return false;
+    }
 
     /// <summary>
     /// The plan's unified end record (§02), read off the session the rollout just finished.
@@ -170,75 +291,6 @@ public static class KernelRollout
             PostCombatHp: hp,
             IrreversibleLoss: dead,
             ResourcesConsumed: 0);
-    }
-
-    /// <summary>
-    /// Play the policy's best card for one seat. Tries candidates in descending score order
-    /// rather than only the top one: a card can be playable by the cheap predicate and still
-    /// be refused by the simulator (a pending choice, a targeting rule), and falling through
-    /// to the next-best card is both cheaper and truer than ending the turn on it.
-    /// </summary>
-    private static bool TryPlay(ref KernelSession session, Player player, RolloutOptions o, Random rng,
-        List<(CardModel Card, Creature? Target, string Key, int Occurrence, double Score)> candidates,
-        List<KernelTeamSearch.Action> actions, ref int steps)
-    {
-        // One Hand() call, not three. Hand() materialises a fresh array per call, and this
-        // method runs once per action of a ~220-action fight; the first version measured
-        // 0.053 MB/step against 0.009 for a loop that skipped the bookkeeping, and this is
-        // where the difference was. A rollout only earns its keep if it stays cheap.
-        var seenCardStates = new Dictionary<string, int>(StringComparer.Ordinal);
-        candidates.Clear();
-        foreach (var card in session.Hand(player))
-        {
-            var key = Vendor.CardChoiceSupport.ChoiceCardKey(card);
-            var occurrence = seenCardStates.GetValueOrDefault(key);
-            seenCardStates[key] = occurrence + 1;
-            if (!session.CanPlay(card)) continue;
-            var targets = session.Targets(card);
-            // One target per card is enough for a baseline policy. The full target space is
-            // the search's job; a rollout that branched on targets would stop being cheap.
-            // Nulls are skipped rather than ordered around: Targets may be non-empty and
-            // entirely null for a non-targeted card, and First() on that throws.
-            Creature? target = null;
-            var lowest = int.MaxValue;
-            for (var i = 0; i < targets.Count; i++)
-            {
-                if (targets[i] is not { } t) continue;
-                var hp = session.Hp(t);
-                if (hp >= lowest) continue;
-                lowest = hp; target = t;
-            }
-            candidates.Add((card, target, key, occurrence, Score(session, o.Policy, card, target, rng)));
-        }
-        if (candidates.Count == 0) return false;
-
-        // Try cards best-first without sorting: the first candidate almost always succeeds,
-        // so an OrderByDescending per step is pure allocation for a result nobody reads.
-        // Retrying a card that the simulator refuses means "clear the best, take the next".
-        while (candidates.Count > 0)
-        {
-            var pick = 0;
-            for (var i = 1; i < candidates.Count; i++)
-                if (candidates[i].Score > candidates[pick].Score) pick = i;
-            var (card, target, key, occurrence, _) = candidates[pick];
-            // Resolve on a settled fork BEFORE attempting Play. A failed Play poisons its
-            // session, so trying CardBranches afterwards can never recover a pending choice.
-            // Keeping the parent also lets us skip an unsupported card without losing the line.
-            var resolved = session.CardBranches(card, target, maximumBranches: 1)
-                .FirstOrDefault(branch => branch.Boundary.Length == 0);
-            if (resolved is not null)
-            {
-                session = resolved.State;
-                actions.Add(new KernelTeamSearch.Action(player, card, target,
-                    Choices: resolved.Choices,
-                    ChoiceOrdinals: resolved.ChoiceOrdinals,
-                    CardStateKey: key, CardStateOccurrence: occurrence));
-                steps++;
-                return true;
-            }
-            candidates.RemoveAt(pick);
-        }
-        return false;
     }
 
     /// <summary>

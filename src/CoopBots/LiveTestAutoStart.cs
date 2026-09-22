@@ -131,9 +131,19 @@ internal static class LiveTestAutoStart
                 "search" => false,
                 _ => null,
             };
+            // `perf=low|mid|high|ultra` picks the tournament's spend tier. It lives here rather
+            // than in a settings file because what we are comparing is one machine's stutter
+            // against its decision quality, and a batch has to be able to say which one it ran.
+            // Absent or unrecognised leaves the shipped default.
+            var perf = new string(File.ReadAllLines(FlagPath)
+                .Select(line => line.Trim())
+                .FirstOrDefault(line => line.StartsWith("perf=", StringComparison.OrdinalIgnoreCase))?
+                .Skip("perf=".Length).ToArray() ?? []);
+            KernelCombatPlanner.ApplyPerf(perf);
             Log.Info($"CoopBots live test: flag seed='{seed}' multiplayer={multiplayer} "
                 + $"room='{room}' encounter='{encounter}' search='{search}' "
-                + $"tournamentOverride={KernelCombatPlanner.TournamentOverride?.ToString() ?? "default"}.");
+                + $"tournamentOverride={KernelCombatPlanner.TournamentOverride?.ToString() ?? "default"} "
+                + $"perf='{perf}'(active={KernelCombatPlanner.Perf}).");
             if (multiplayer)
             {
                 if (!LiveTestMultiplayerRun.Start(seed, room, encounter)) failed = true;

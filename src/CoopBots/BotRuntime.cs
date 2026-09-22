@@ -101,11 +101,26 @@ public static class BotRuntime
                 // as a state exists, before the game has finished putting screens up, and the
                 // room-proceed driver sits ahead of the rewards driver in Tick's order.
                 //
-                // Two seconds is the user's number. It is applied AT TRANSITIONS rather than
-                // before every choice: a blanket 2 s on each action would add two seconds to
-                // every card on top of the 1.5 s pacing, while the race this fixes only exists
-                // in the frames right after a scene changes.
+                // This is a TRANSITION delay, not a per-choice one: a blanket delay on every
+                // action would add it to every card on top of the difficulty's pacing, while
+                // the race it guards against only exists in the frames right after a scene
+                // changes. See SceneSettleMs for why it is 1 s and not 2 s any more.
                 _nextActionAt = DateTime.UtcNow.AddMilliseconds(SceneSettleMs);
+                // THE NON-COMBAT GATE NEEDS THE SAME TREATMENT, and for a while it did not get
+                // it. `_nextActionAt` alone never protected the drivers above it: the non-combat
+                // block runs BEFORE that check, so a driver that is both enabled and due fires
+                // in the very frame the new screen exists.
+                //
+                // `_nextNonCombatAt` was a free-running rate limiter — "at most one non-combat
+                // action per tick interval", measured from the previous tick — not a settle
+                // measured from the screen appearing. Measured live 2026-09-22: the terminal
+                // reward screen appeared and its continue was pressed in the same block that
+                // then voted on the act-2 map, skipping the reward set and the act-start event.
+                // Resetting it here is what makes the delay an actual settle.
+                //
+                // It is deliberately SceneSettleMs and NOT NonCombatSettleMs: entering a room
+                // waits for the UI, repeating an action inside one does not.
+                _nextNonCombatAt = DateTime.UtcNow.AddMilliseconds(SceneSettleMs);
                 _lastProgressAt = ClockMs;
                 BotCooperation.Reset();
                 HumanFinisherHints.Reset();
@@ -113,16 +128,19 @@ public static class BotRuntime
                 KernelPlanner.Reset(newCombat: true);
                 BotChoicePlanSync.Cancel();
             }
-            // ALL NON-COMBAT DECISIONS ARE THROTTLED — the user's 2 s, applied here because the
-            // act-transition bug lives in this block.
+            // ALL NON-COMBAT DECISIONS ARE THROTTLED at NonCombatSettleMs. This is a POLL
+            // INTERVAL, not a correctness gate — every driver in the block below gates on the
+            // game's own live UI state (a button must be enabled AND visible, a shop must have
+            // settled, a reward screen must have nothing left to take), so polling faster only
+            // makes the bot notice sooner; it cannot act sooner than the screen allows.
             //
-            // The transition is driven by the TERMINAL REWARD SCREEN'S CONTINUE BUTTON, which
-            // BotRoomProceedDriver presses (see the note further down about MoveToNextAct). Press
-            // it too early and the transition — including the NPC event that restores 80 % of
-            // lost HP — is gone: measured 2026-09-21, the run went boss -> rewards -> act 2
-            // combat with NO event room between, the party entering act 2 at 7/87. The block
-            // below the combat gate is a wall of "act on whatever exists this frame", and this
-            // gate is what stops the bot from being faster than the screens it depends on.
+            // The correctness that used to be blamed on this interval now lives where it
+            // belongs: BotRoomProceedDriver holds the continue while the reward screen still has
+            // rewards (see MustWaitForDriver). Before that gate existed, the act transition
+            // depended on this interval being long enough — measured 2026-09-21, the run went
+            // boss -> rewards -> act 2 combat with NO event room between, the party entering
+            // act 2 at 7/87, because the interval was measured from the previous tick rather
+            // than from the screen appearing.
             var nonCombatDue = DateTime.UtcNow >= _nextNonCombatAt;
             if (nonCombatDue)
             {
@@ -623,14 +641,32 @@ public static class BotRuntime
     /// one constant to undo.
     /// </summary>
     private const int ActionSettleMs = 2000;
-    /// <summary>How long the bot lets a freshly-entered scene settle before it acts.</summary>
-    private const int SceneSettleMs = 2000;
     /// <summary>
-    /// The same 2 s for everything the bot decides OUTSIDE combat: map votes, room proceeds,
-    /// reward screens, chests, shops, events. The combat pacing below is separate — a fight has
-    /// its own 1.5 s card cadence and its own gate.
+    /// How long the bot lets a freshly-entered scene settle before it acts, on BOTH gates
+    /// (`_nextActionAt` and `_nextNonCombatAt`).
+    ///
+    /// Was 2 s. Cut to 1 s once BotRoomProceedDriver stopped depending on it: the 2 s was doing
+    /// double duty as a correctness gate — long enough that the reward screen's continue was
+    /// not pressed before the game had put the act-transition screens up — and a delay chosen
+    /// for correctness is a delay that can be shortened once the correctness is enforced
+    /// properly. The reward-screen gate (see MustWaitForDriver) is that enforcement.
+    ///
+    /// It is NOT zero: entering a room still has to wait for the game to finish putting the
+    /// scene and its overlay up, and a driver that reads a half-built screen acts on nothing.
     /// </summary>
-    private const int NonCombatSettleMs = 2000;
+    private const int SceneSettleMs = 1000;
+    /// <summary>
+    /// POLL INTERVAL for everything the bot decides OUTSIDE combat: map votes, room proceeds,
+    /// reward screens, chests, shops, events. The combat pacing is separate — a fight has its
+    /// own card cadence and <see cref="ActionSettleMs"/> as its floor.
+    ///
+    /// Was 2000 ms. Every driver this interval paces gates on the game's OWN live UI state — a
+    /// button must be enabled and visible, a shop must have settled, a reward screen must have
+    /// nothing left to take — so this is a detection delay, not an action delay: polling faster
+    /// makes the bot notice sooner, it cannot act sooner than the screen permits. At 250 ms a
+    /// four-seat reward screen drains in well under a second instead of six.
+    /// </summary>
+    private const int NonCombatSettleMs = 250;
     private static DateTime _nextNonCombatAt = DateTime.MinValue;
     private const long StallMs = 6000;
     private static DateTime _nextIdleLogAt = DateTime.MinValue;
@@ -806,7 +842,27 @@ public static class BotRuntime
                 humanVote = new MapVote
                 {
                     mapGenerationCount = manager.MapSelectionSynchronizer.MapGenerationCount,
-                    coord = route.Path[1].coord,
+                    // A FRESH ACT STARTS AT ROW 0, AND ROW 0 IS THE ANCIENT EVENT.
+                    //
+                    // `RoutePlanner.Plan` starts from `CurrentMapPoint ?? StartingMapPoint`, so on
+                    // a fresh act — where nothing has been visited and `CurrentMapPoint` is null —
+                    // `Path[0]` IS the starting node. Voting for `Path[1]` therefore skipped it and
+                    // travelled to its first child: measured live 2026-09-22, the act-2 vote went
+                    // `from act 1 coord (null) to MapCoord (4, 1)`, no `Creating NEventRoom` ever
+                    // appeared, and the party lost the Ancient's heal and reward every act.
+                    //
+                    // The game's own auto-play states the rule (AutoSlay/Handlers/Screens/
+                    // MapScreenHandler.SelectNextRoom): when `VisitedMapCoords.Count == 0` it picks
+                    // a `coord.row == 0` node, and only afterwards walks the last coord's child.
+                    // This is that rule. `CurrentMapPoint is null` is the same condition — see
+                    // RunState.CurrentMapPoint, which returns null exactly when CurrentMapCoord has
+                    // no value.
+                    //
+                    // Our own advisor already said it out loud (HumanCoopAdvisor: "路线建议：先选择
+                    // 起点") — the vote path was the half that did not.
+                    coord = state.CurrentMapPoint is null
+                        ? state.Map.StartingMapPoint.coord
+                        : route.Path[1].coord,
                 };
             }
             if (humanVote.Value.mapGenerationCount != manager.MapSelectionSynchronizer.MapGenerationCount)

@@ -544,7 +544,7 @@ internal sealed class KernelCombatPlanner
     /// is the watcher rather than the player: B answers an all-bot fight by searching for three
     /// minutes — up to eight with the retry ladder — BEFORE the first card, and a human who hands
     /// every seat over still has to sit through that. C replans from the live board on every
-    /// action, so a decision costs its own budget (1200 ms, see TournamentDriveBudgetMs) instead
+    /// action, so a decision costs its own budget (see TournamentDriveBudgetMs) instead
     /// of minutes of silence.
     ///
     /// false: force the segmented search. The kernel suite's planner fixtures set this — they
@@ -578,8 +578,102 @@ internal sealed class KernelCombatPlanner
     /// was to stop burning CPU. A declined decision point is remembered until the board moves.
     /// </summary>
     private string? tournamentDeclined;
-    private const int TournamentDriveTopK = 6;
-    private const int TournamentDriveBudgetMs = 1200;
+
+    /// <summary>
+    /// How much the tournament is allowed to spend, as a player-facing tier.
+    ///
+    /// ONE TABLE INSTEAD OF THREE CONSTANTS. The three knobs move together — widening the
+    /// candidate list without widening the budget just moves the deadline, and a wider list on
+    /// fewer workers makes the decision slower rather than better — so they are chosen from the
+    /// tier rather than tuned one at a time.
+    ///
+    /// WHY THE BUDGET IS IN THE TABLE AND NOT JUST RAISED: measured live 2026-09-21 over 385
+    /// decisions at TopK=6, 86 % stopped at `top-k-exhausted` and only 14 % at `deadline`. The
+    /// budget was never what ended a decision, so raising it alone would not have bought one
+    /// extra rollout. <see cref="TournamentDriveTopK"/> is the strength knob; the budget only
+    /// has to be large enough not to clip the list.
+    /// </summary>
+    internal enum TournamentPerf
+    {
+        /// <summary>No extra threads at all: one sliced rollout at a time, ~6 ms per frame.</summary>
+        Low,
+        Mid,
+        /// <summary>
+        /// The shipped default, and what `Ultra` was before the ladder was re-cut: TopK 20 x 3
+        /// policies = 60 rollouts, every core but two, 3200 ms. Measured on the 2026-09-22 live
+        /// run it reached `rollouts=60` at p90 604 ms / max 1015 ms.
+        /// </summary>
+        High,
+        /// <summary>
+        /// THE CANDIDATE LIST IS NOT TRUNCATED AT ALL — every legal first action the table has is
+        /// rolled out, so the damage-only pre-ranking stops deciding what is even considered.
+        ///
+        /// That is the only lever left above <see cref="High"/>: 20 was already close to the whole
+        /// list (4 seats x ~5-7 cards each), so raising the number again would usually change
+        /// nothing, while removing the cap always means "consider everything". Where the list is
+        /// shorter than 20 the two tiers coincide — expected, not a bug.
+        /// </summary>
+        Ultra,
+    }
+
+    /// <summary>
+    /// The active tier. Set from the live-test sentinel's `perf=` line; everything else gets the
+    /// default.
+    ///
+    /// AS A TIER RATHER THAN A RAW NUMBER ON PURPOSE: whatever we measure here is one machine's
+    /// number, and the plan is to ship these as low/mid/high choices the player makes. The
+    /// values below are estimates from a single 8-physical/16-logical box, and the ones that
+    /// scale with hardware are expressed as fractions of the core count so a 4-core laptop does
+    /// not get handed a 16-way pool.
+    /// </summary>
+    internal static TournamentPerf Perf { get; set; } = TournamentPerf.High;
+
+    /// <summary>Parse a `perf=` sentinel value. An unknown value keeps the current tier and says so.</summary>
+    internal static void ApplyPerf(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return;
+        if (Enum.TryParse<TournamentPerf>(name.Trim(), ignoreCase: true, out var tier)) Perf = tier;
+        else Log.Warn($"CoopBots: unknown perf tier '{name}'; keeping {Perf}.");
+    }
+
+    /// <summary>
+    /// How many first actions the tournament rolls out, per pass. THIS, not the budget, is the
+    /// strength knob. TopK x 3 policies is the rollout count, so 20 is already close to "every
+    /// legal first action this table has" and `Ultra` removes the cap rather than raising it.
+    /// </summary>
+    private static int TournamentDriveTopK => Perf switch
+    {
+        TournamentPerf.Low => 4,              // 12 rollouts
+        TournamentPerf.Mid => 8,              // 24
+        TournamentPerf.Ultra => int.MaxValue, // no cap: every legal first action
+        _ => 20,                              // High: 60 rollouts
+    };
+
+    /// <summary>
+    /// Compute budget for ONE tournament pass. The caller asks twice (without potions, then —
+    /// only if that line does not win — with), so a decision can spend this twice over.
+    /// ~30 ms per rollout, plus the 300 ms reserve a rollout is never started inside.
+    /// </summary>
+    private static int TournamentDriveBudgetMs => Perf switch
+    {
+        TournamentPerf.Low => 600,    // 12 rollouts is ~360 ms; the deadline never binds
+        TournamentPerf.Mid => 1200,   // 24 is ~720 ms
+        TournamentPerf.Ultra => 6000, // uncapped candidate list, both passes possible
+        _ => 3200,                    // High: 60 is ~1.8 s, and the second pass may follow
+    };
+
+    /// <summary>
+    /// Rollout workers. <see cref="TournamentPerf.Low"/> deliberately parks on the sliced single
+    /// -threaded path: that tier exists to cost the renderer nothing, not to be fast.
+    /// </summary>
+    private static int TournamentParallelism => Perf switch
+    {
+        TournamentPerf.Low => 1,
+        TournamentPerf.Mid => Math.Clamp(Environment.ProcessorCount / 4, 1, 4),
+        // High and Ultra both take everything the machine can spare: the candidate list, not the
+        // worker count, is what separates them.
+        _ => Math.Clamp(Environment.ProcessorCount - 2, 1, 16),
+    };
     private const int ShadowTournamentTopK = 4;
     private const int ShadowTournamentBudgetMs = 1500;
     // Proactive potions the search proposed but that were declined as redundant.
@@ -775,6 +869,9 @@ internal sealed class KernelCombatPlanner
         if (newCombat)
         {
             disabledCombat = null; staleCount = 0; noActionStamp = "";
+            // A sliced tournament belongs to the fight that is over. Dropping it here is what
+            // stops a half-finished run from being resumed against a board that no longer exists.
+            ClearTournament();
             openingSearch = true;
             planCommitted = false;
             ContinuationSource = null;
@@ -882,8 +979,16 @@ internal sealed class KernelCombatPlanner
             // search instead of a whole episode, which is what "fall back cheaply" has to mean.
             openingSearch = false;
             var point = $"{combat.GetHashCode()}/{combat.RoundNumber}/{actionVersion}";
-            if (point != tournamentDeclined && TryTournamentDecision(combat, actors, out decision))
-                return Status.Ready;
+            if (point != tournamentDeclined)
+            {
+                // PENDING IS NOT DECLINED. The tournament is sliced, so it answers across
+                // several frames; returning Pending keeps the caller polling and — the whole
+                // point — keeps the main thread free to render the card animation in between
+                // (this branch used to block for up to a second inside one Poll).
+                var outcome = TryTournamentDecision(combat, actors, point, out decision);
+                if (outcome == TournamentOutcome.Pending) return Status.Pending;
+                if (outcome == TournamentOutcome.Decided) return Status.Ready;
+            }
             // Declined (or already declined) for this point: do not ask again until the board
             // moves — and DO NOT RUN THE SEARCH.
             //
@@ -2351,12 +2456,55 @@ internal sealed class KernelCombatPlanner
     /// action, a card the live hand cannot resolve, or an exception. A driving path that can
     /// stall a turn is worse than the thing it replaces, so every exit here is a fallback.
     /// </summary>
-    private bool TryTournamentDecision(CombatState combat, IReadOnlyList<Player> actors,
-        out TeamCombatPlanner.Decision? decision)
+    /// <summary>
+    /// How much COMPUTE the tournament may do per frame before giving the frame back.
+    ///
+    /// The tournament used to run 500-1200 ms in one call on the main thread, which is longer
+    /// than a card-play animation, so the animation froze mid-flight and the mod looked buggy
+    /// (measured live 2026-09-22: `Completed execution of action` immediately followed by
+    /// `decision-ms=1003.1`). A frame at 60 fps has ~16.7 ms; taking ~6 of them leaves the rest
+    /// for the game, so the animation stays smooth.
+    ///
+    /// WHAT IT COSTS: the same rollouts now span more wall time — a decision whose compute was
+    /// 400 ms takes roughly 400/6 frames ≈ 1.1 s. That is the trade the user asked for
+    /// ("打一张牌时多思考一会可以接受，动画不能卡"). Raise it for faster decisions, lower it for
+    /// an even smoother frame.
+    /// </summary>
+    private const int TournamentSliceMs = 6;
+
+
+    /// <summary>Whether a sliced tournament produced an answer this tick.</summary>
+    private enum TournamentOutcome { Pending, Decided, Declined }
+
+    /// <summary>Where the sliced tournament is between its (up to) two passes.</summary>
+    private enum TournamentPhase { Idle, NoPotions, Potions }
+
+    private TournamentPhase tournamentPhase;
+    private TournamentRun? tournamentRun;
+    private TournamentResult? tournamentFirstPass;
+    private KernelSession? tournamentRoot;
+    private IReadOnlyList<Player>? tournamentParty;
+    private IReadOnlyList<Player>? tournamentActors;
+    private TournamentOptions? tournamentOptions;
+    private string? tournamentPoint;
+    private Stopwatch? tournamentWatch;
+
+    /// <summary>Drop anything in flight. Called when the board moves and on a new fight.</summary>
+    private void ClearTournament()
     {
-        decision = null;
-        var decisionWatch = Stopwatch.StartNew();
-        try
+        tournamentPhase = TournamentPhase.Idle;
+        tournamentRun = null;
+        tournamentFirstPass = null;
+        tournamentRoot = null;
+        tournamentParty = null;
+        tournamentActors = null;
+        tournamentOptions = null;
+        tournamentWatch = null;
+    }
+
+    private bool BeginTournamentPhase(CombatState combat, IReadOnlyList<Player> actors)
+    {
+        if (tournamentPhase == TournamentPhase.Idle)
         {
             // C replans after every live action. rootSession belongs to the segmented
             // search and can describe an already-played hand or a previous combat.
@@ -2373,99 +2521,164 @@ internal sealed class KernelCombatPlanner
                 return false;
             }
             rootSession = root;
-            var party = root.Party.Count > 0 ? root.Party : actors;
+            tournamentRoot = root;
+            tournamentActors = actors;
+            tournamentParty = root.Party.Count > 0 ? root.Party : actors;
             // ASK TWICE. First without potions: if the line already wins, there is nothing worth
             // spending a cross-fight resource on. Only when it does not win is the question
             // "would a potion change this?" even meaningful — and that is the case where it is
-            // worth paying for a second tournament.
-            var withoutPotions = new TournamentOptions(TournamentDriveTopK,
+            // worth paying for a second tournament. The potion pass is the same options with the
+            // switch flipped, built when that phase starts.
+            tournamentOptions = new TournamentOptions(TournamentDriveTopK,
                 Rollout: new RolloutOptions(RolloutPolicyKind.Kill, Seed: combat.RoundNumber),
-                IncludePotions: false);
-            var result = KernelTournament.Run(root, party, actors, withoutPotions, TournamentDriveBudgetMs);
-            if (result.Record?.Victory != true)
+                IncludePotions: false,
+                // The second pass is this with the potion switch flipped, so it inherits this too.
+                MaxDegreeOfParallelism: TournamentParallelism);
+            tournamentPhase = TournamentPhase.NoPotions;
+        }
+        var options = tournamentPhase == TournamentPhase.NoPotions
+            ? tournamentOptions!
+            : tournamentOptions! with { IncludePotions = true };
+        tournamentRun = new TournamentRun(tournamentRoot!, tournamentParty!, tournamentActors!,
+            options, TournamentDriveBudgetMs);
+        return true;
+    }
+
+    private TournamentOutcome TryTournamentDecision(CombatState combat, IReadOnlyList<Player> actors,
+        string point, out TeamCombatPlanner.Decision? decision)
+    {
+        decision = null;
+        try
+        {
+            // The board moved, so anything in flight describes a position that no longer
+            // exists. `point` is the same key the decline memo uses.
+            if (tournamentPoint != point)
             {
-                var withPotions = withoutPotions with { IncludePotions = true };
-                var drugged = KernelTournament.Run(root, party, actors, withPotions, TournamentDriveBudgetMs);
-                // Keep the potion line only if it is actually BETTER; a second run that changes
-                // nothing must not be allowed to spend a potion on a tie.
-                // CAPTURE THE FIRST PASS BEFORE OVERWRITING IT. `result` is reassigned below, so
-                // reading it in the diagnostic afterwards printed the DRUGGED ending under the
-                // `noPotion=` label — a diagnostic that reports the wrong value is worse than
-                // none, and this one nearly shipped with exactly that bug.
-                var firstPass = result.Record;
-                var better = drugged.Record is not null
-                    && (firstPass is null || TerminalComparer.Compare(drugged.Record, firstPass) > 0);
-                if (better) result = drugged;
-                // SAY WHAT THE SECOND PASS DID. Without this the log shows "no potion was used"
-                // and cannot distinguish "the potion pass did not run", "it ran and was no
-                // better", and "it ran, won, and the planner failed to act on it" — measured
-                // 2026-09-21, one run had two WIPE windows and zero potion uses, and there was
-                // no way to tell which of the three had happened.
-                Log.Info($"CoopBots tournament: potion pass — "
-                    + $"noPotion={Describe(firstPass)} withPotion={Describe(drugged.Record)} "
-                    + $"took={better} druggedFirst={drugged.FirstAction?.Potion?.Id.Entry ?? "none"} "
-                    + $"hadPotions={(party.Any(p => root.UsablePotions(p).Count > 0) ? "yes" : "no")}");
+                ClearTournament();
+                tournamentPoint = point;
+                tournamentWatch = Stopwatch.StartNew();
             }
-            var next = result.FirstAction;
-            if (next is null)
+
+            while (true)
             {
-                Log.Info($"CoopBots tournament: declined — {result.StopReason}");
-                return false;
-            }
-            if (next.EndTurn)
-            {
-                ConfirmedEndTurn = next.Player;
+                if (tournamentRun is null && !BeginTournamentPhase(combat, actors))
+                {
+                    return FinishTournament(TournamentOutcome.Declined);
+                }
+                // ONE FRAME'S WORTH. This is the whole point of the slicing: return to the
+                // caller without the animation having missed a frame.
+                if (!tournamentRun!.Advance(TimeSpan.FromMilliseconds(TournamentSliceMs)))
+                {
+                    return TournamentOutcome.Pending;
+                }
+
+                var result = tournamentRun.Result!;
+                if (tournamentPhase == TournamentPhase.NoPotions)
+                {
+                    tournamentFirstPass = result;
+                    if (result.Record?.Victory != true)
+                    {
+                        // Not a win without potions, so the second question is worth paying for.
+                        tournamentRun = null;
+                        tournamentPhase = TournamentPhase.Potions;
+                        continue;
+                    }
+                }
+                else if (tournamentPhase == TournamentPhase.Potions)
+                {
+                    // Keep the potion line only if it is actually BETTER; a second run that
+                    // changes nothing must not be allowed to spend a potion on a tie.
+                    // CAPTURE THE FIRST PASS BEFORE OVERWRITING IT. `result` is reassigned
+                    // below, so reading it in the diagnostic afterwards printed the DRUGGED
+                    // ending under the `noPotion=` label — a diagnostic that reports the wrong
+                    // value is worse than none, and this one nearly shipped with exactly that bug.
+                    var firstPass = tournamentFirstPass!.Record;
+                    var better = result.Record is not null
+                        && (firstPass is null || TerminalComparer.Compare(result.Record, firstPass) > 0);
+                    // SAY WHAT THE SECOND PASS DID. Without this the log shows "no potion was
+                    // used" and cannot distinguish "the potion pass did not run", "it ran and was
+                    // no better", and "it ran, won, and the planner failed to act on it" —
+                    // measured 2026-09-21, one run had two WIPE windows and zero potion uses, and
+                    // there was no way to tell which of the three had happened.
+                    Log.Info($"CoopBots tournament: potion pass — "
+                        + $"noPotion={Describe(firstPass)} withPotion={Describe(result.Record)} "
+                        + $"took={better} druggedFirst={result.FirstAction?.Potion?.Id.Entry ?? "none"} "
+                        + $"hadPotions={(tournamentParty!.Any(p => tournamentRoot!.UsablePotions(p).Count > 0) ? "yes" : "no")}");
+                    if (!better) result = tournamentFirstPass!;
+                }
+
+                var next = result.FirstAction;
+                if (next is null)
+                {
+                    Log.Info($"CoopBots tournament: declined — {result.StopReason}");
+                    return FinishTournament(TournamentOutcome.Declined);
+                }
+                if (next.EndTurn)
+                {
+                    ConfirmedEndTurn = next.Player;
+                    tournamentDriven++;
+                    return FinishTournament(TournamentOutcome.Decided);   // ConfirmedEndTurn is the decision
+                }
+                if (next.Potion is { } chosenPotion)
+                {
+                    // A potion decision. This is the piece the first preview build lacked: the
+                    // branch sat ahead of the search-side potion planner, so a tournament-driven
+                    // fight never drank. Now the tournament can SEE potions (they are candidates)
+                    // and the planner can ACT on one.
+                    ConfirmedPotion = new PotionPlan(chosenPotion, next.Target,
+                        $"tournament:rollouts={result.Rollouts},predicted="
+                        + (result.Record is null ? "?" : result.Record.Victory ? "VICTORY" : "not-a-win"));
+                    tournamentDriven++;
+                    Log.Info($"CoopBots tournament: uses potion {chosenPotion.Id.Entry} on "
+                        + $"{next.Target?.CombatId} rollouts={result.Rollouts}");
+                    return FinishTournament(TournamentOutcome.Decided);
+                }
+                var card = KernelSession.FindLiveCardByKey(next.Player, next.CardStateKey, next.CardStateOccurrence);
+                if (card is null && next.Card is { } instance
+                    && next.Player.PlayerCombatState?.Hand.Cards.Contains(instance) == true) card = instance;
+                if (card is null || !card.CanPlayTargeting(next.Target))
+                {
+                    Log.Info($"CoopBots tournament: declined — "
+                        + $"{(card is null ? "live-card-not-found" : "live-target-unplayable")}");
+                    return FinishTournament(TournamentOutcome.Declined);
+                }
+                var ending = result.Record is null ? "?"
+                    : result.Record.Victory ? "VICTORY"
+                    : result.Record.Verified ? "WIPE" : result.Record.CutoffReason;
                 tournamentDriven++;
-                return true;                              // ConfirmedEndTurn is the decision
+                decision = new TeamCombatPlanner.Decision(next.Player,
+                    new(card, next.Target, 0.0,
+                        $"tournament:rollouts={result.Rollouts},cutoffs={result.Cutoffs},predicted={ending}",
+                        next.Choices),
+                    // One card, not a script: this planner replans from the live board on every
+                    // decision, which is the whole difference from the segmented search.
+                    1);
+                Log.Info($"CoopBots tournament: plays {CardLabel(card)} on {next.Target?.CombatId} "
+                    + $"predicted={ending} hp={string.Join('/', result.Record?.PostCombatHp ?? [])} "
+                    + $"rollouts={result.Rollouts} stop={result.StopReason}");
+                return FinishTournament(TournamentOutcome.Decided);
             }
-            if (next.Potion is { } chosenPotion)
-            {
-                // A potion decision. This is the piece the first preview build lacked: the branch
-                // sat ahead of the search-side potion planner, so a tournament-driven fight never
-                // drank. Now the tournament can SEE potions (they are candidates) and the planner
-                // can ACT on one.
-                ConfirmedPotion = new PotionPlan(chosenPotion, next.Target,
-                    $"tournament:rollouts={result.Rollouts},predicted="
-                    + (result.Record is null ? "?" : result.Record.Victory ? "VICTORY" : "not-a-win"));
-                tournamentDriven++;
-                Log.Info($"CoopBots tournament: uses potion {chosenPotion.Id.Entry} on "
-                    + $"{next.Target?.CombatId} rollouts={result.Rollouts}");
-                return true;
-            }
-            var card = KernelSession.FindLiveCardByKey(next.Player, next.CardStateKey, next.CardStateOccurrence);
-            if (card is null && next.Card is { } instance
-                && next.Player.PlayerCombatState?.Hand.Cards.Contains(instance) == true) card = instance;
-            if (card is null || !card.CanPlayTargeting(next.Target))
-            {
-                Log.Info($"CoopBots tournament: declined — "
-                    + $"{(card is null ? "live-card-not-found" : "live-target-unplayable")}");
-                return false;
-            }
-            var ending = result.Record is null ? "?"
-                : result.Record.Victory ? "VICTORY"
-                : result.Record.Verified ? "WIPE" : result.Record.CutoffReason;
-            tournamentDriven++;
-            decision = new TeamCombatPlanner.Decision(next.Player,
-                new(card, next.Target, 0.0,
-                    $"tournament:rollouts={result.Rollouts},cutoffs={result.Cutoffs},predicted={ending}",
-                    next.Choices),
-                // One card, not a script: this planner replans from the live board on every
-                // decision, which is the whole difference from the segmented search.
-                1);
-            Log.Info($"CoopBots tournament: plays {CardLabel(card)} on {next.Target?.CombatId} "
-                + $"predicted={ending} hp={string.Join('/', result.Record?.PostCombatHp ?? [])} "
-                + $"rollouts={result.Rollouts} stop={result.StopReason}");
-            return true;
         }
         catch (Exception error)
         {
             Log.Info($"CoopBots tournament: falling back for this tick — {error.GetType().Name}: {error.Message}");
-            return false;
+            return FinishTournament(TournamentOutcome.Declined);
         }
-        finally
-        {
-            Log.Info($"CoopBots tournament: decision-ms={decisionWatch.Elapsed.TotalMilliseconds:F1}");
-        }
+    }
+
+    /// <summary>
+    /// Close out a finished decision: log how long the bot thought, drop the in-flight state,
+    /// and hand the outcome back. `decision-ms` is now WALL time across every slice, which is
+    /// what the player actually waited — `rollouts` and `stop=` on the play line still describe
+    /// the compute, and those are the two that must not change.
+    /// </summary>
+    private TournamentOutcome FinishTournament(TournamentOutcome outcome)
+    {
+        Log.Info($"CoopBots tournament: decision-ms={tournamentWatch?.Elapsed.TotalMilliseconds:F1} "
+            + $"(sliced {TournamentSliceMs}ms/frame)");
+        ClearTournament();
+        tournamentPoint = null;
+        return outcome;
     }
 
     /// <summary>
