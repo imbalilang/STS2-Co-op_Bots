@@ -16,6 +16,7 @@ internal static class KernelTerminalScenarios
         VictoryBeatsEverything();
         ACutoffIsNotADefeat();
         FewerLostSeatsWins();
+        TheftOutranksPostCombatHp();
         TheReserveCurveIsOffByDefault();
         TheReserveCurveBreaksTiesTheWayItIsMeantTo();
         HealthIsChargedExactlyOnce();
@@ -88,6 +89,25 @@ internal static class KernelTerminalScenarios
             "losing one seat must outrank losing two, even at much lower surviving HP.");
         Console.WriteLine("PASS: irreversible loss is compared before resources, so a line that "
             + "costs a seat loses to one that does not even when it leaves more HP behind.");
+    }
+
+    // (3b) Unrecovered stolen cards/gold are a permanent loss too. The live report was a bot
+    // that out-blocked a Thieving Hopper, ended at higher HP, and lost a key card; HP must not
+    // hide that any more than it hides a body.
+    // CHECKED (R2) 2026-09-22: deleting the OutstandingStolenResource comparison turns the
+    // first assertion red, verbatim:
+    //   System.Exception: a line that recovers the stolen cards must beat a higher-HP line
+    //   that lets the thief escape.
+    private static void TheftOutranksPostCombatHp()
+    {
+        var clean = new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [1, 1, 1, 1], 0, 0, 0);
+        var stolen = new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [80, 80, 80, 80], 0, 0, 2);
+        Better(clean, stolen,
+            "a line that recovers the stolen cards must beat a higher-HP line that lets the thief escape.");
+        var mostlyClean = new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [1, 1, 1, 1], 0, 0, 1);
+        Better(clean, mostlyClean, "fewer outstanding stolen resources must win at equal HP.");
+        Console.WriteLine("PASS: unrecovered theft is compared before HP, so a high-HP escape "
+            + "does not hide a key card lost from the deck.");
     }
 
     // (4) Switching comparator must not silently change what the bot optimises for. With the

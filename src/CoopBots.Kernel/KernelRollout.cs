@@ -1,3 +1,4 @@
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
@@ -241,6 +242,15 @@ public sealed class RolloutRun
             for (var i = 1; i < candidates.Count; i++)
                 if (candidates[i].Score > candidates[pick].Score) pick = i;
             var (card, target, key, occurrence, _) = candidates[pick];
+            // NOT PLAYING IS A REAL OPTION. A 0-cost exhaust that cannot unlock a card,
+            // or a low-threat pure-setup exhaust (Piercing Wail), is worth more held:
+            // skipping it here lets the caller end the turn instead. Clearing the best
+            // and re-picking means a hold-worthy card never blocks a real play behind it.
+            if (ShouldHold(session, party, player, card))
+            {
+                candidates.RemoveAt(pick);
+                continue;
+            }
             // Resolve on a settled fork BEFORE attempting Play. A failed Play poisons its
             // session, so trying CardBranches afterwards can never recover a pending choice.
             // Keeping the parent also lets us skip an unsupported card without losing the line.
@@ -260,6 +270,84 @@ public sealed class RolloutRun
             candidates.RemoveAt(pick);
         }
         return false;
+    }
+
+    /// <summary>
+    /// Whether the cheap policy should NOT play this card and let the caller end the turn.
+    ///
+    /// The baseline policies had no "do nothing" answer: they always played the
+    /// highest-scoring card, so Wisp's +1 energy and Piercing Wail's Strength loss were
+    /// spent the moment they appeared. Two bounded rules cover the live reports:
+    ///
+    ///   * a 0-cost energy gain whose extra energy unlocks no card this turn is a wasted
+    ///     exhaust (the live example: 1 energy, Wisp + a 3-cost card, end with 2 energy);
+    ///   * a pure setup/defensive exhaust is held when this turn's incoming attack is
+    ///     already small enough not to need it (Piercing Wail into a 2-damage attack).
+    ///
+    /// Lethal/damage/block cards never reach this path: a damaging exhaust attack has
+    /// damage > 0, and a block exhaust has block > 0.
+    /// </summary>
+    internal static bool ShouldHold(KernelSession session, IReadOnlyList<Player> party,
+        Player player, CardModel card)
+    {
+        var energyGain = EnergyGain(card);
+        if (energyGain > 0) return WastesEnergyGain(session, player, card, energyGain);
+        return IsPureExhaustSetup(card) && LowThreatTurn(session, party, player);
+    }
+
+    private static bool WastesEnergyGain(KernelSession session, Player player, CardModel card, int gain)
+    {
+        var energyBefore = session.Energy(player);
+        var energyAfter = energyBefore - CardCost(card) + gain;
+        foreach (var other in session.Hand(player))
+        {
+            if (ReferenceEquals(other, card)) continue;
+            var cost = CardCost(other);
+            if (cost < 0 || cost <= energyBefore) continue;
+            if (cost <= energyAfter) return false;
+        }
+        return true;
+    }
+
+    private static int EnergyGain(CardModel card)
+    {
+        try { return (int)card.DynamicVars.Values.OfType<EnergyVar>().Sum(v => v.BaseValue); }
+        catch { return 0; }
+    }
+
+    private static int CardCost(CardModel card)
+    {
+        try { return (int)card.EnergyCost.GetWithModifiers(CostModifiers.All); }
+        catch { return -1; }
+    }
+
+    private static bool IsPureExhaustSetup(CardModel card)
+    {
+        if (!card.Keywords.Contains(CardKeyword.Exhaust)) return false;
+        var damage = Variable<DamageVar>(card);
+        var block = card.DynamicVars.Values.OfType<BlockVar>().Sum(v => (double)v.BaseValue);
+        return damage <= 0 && block <= 0;
+    }
+
+    internal static bool LowThreatTurn(KernelSession session, IReadOnlyList<Player> party, Player player)
+    {
+        try
+        {
+            var attacks = session.CurrentAttacks();
+            foreach (var member in party)
+            {
+                if (session.Hp(member.Creature) <= 0) continue;
+                var incoming = attacks.Sum(a =>
+                    session.IntentHit(a.Enemy, member.Creature, a.Raw) * a.Repeats);
+                if (incoming - session.Block(member.Creature) > 4) return false;
+            }
+            return true;
+        }
+        catch
+        {
+            // Unknown intent must not turn into a hold; fall through to the normal play loop.
+            return false;
+        }
     }
 
     /// <summary>
@@ -290,7 +378,8 @@ public sealed class RolloutRun
             CutoffReason: cutoffReason,
             PostCombatHp: hp,
             IrreversibleLoss: dead,
-            ResourcesConsumed: 0);
+            ResourcesConsumed: 0,
+            OutstandingStolenResource: session.OutstandingStolenResource);
     }
 
     /// <summary>

@@ -43,6 +43,8 @@ internal static class KernelRolloutScenarios
         TheTournamentPicksTheBestEndingItFound();
         DeadlineCoverageKeepsNonDamageCandidates();
         ToolsOfTheTradeDoesNotTruncateRollout();
+        HoldOptionAppearsForWastedEnergy();
+        HoldOptionAppearsForLowThreatExhaust();
         TheBoundaryNamesThePendingChoice();
         AnUnresolvedBoardDeclinesInsteadOfThrowing();
     }
@@ -391,6 +393,55 @@ internal static class KernelRolloutScenarios
             + $"(stop={outcome.StopReason}, victory={outcome.Victory}).");
         Console.WriteLine("PASS: a Tools of the Trade start-of-turn discard is answered by the "
             + "rollout's automatic policy; the line reaches the real ending.");
+    }
+
+    // CHECKED (R2) 2026-09-22: making ShouldHold return false turns this red, verbatim:
+    //   System.Exception: Wisp with 1 energy and no card its +1 energy can unlock must be
+    //   held, not exhausted for an energy nobody can spend.
+    private static void HoldOptionAppearsForWastedEnergy()
+    {
+        var (party, combat) = Board("HOLD-WISP");
+        var owner = party[0];
+        var state = owner.PlayerCombatState!;
+        foreach (var card in state.Hand.Cards.ToArray()) state.Hand.RemoveInternal(card);
+        if (state.Energy > 1) state.LoseEnergy(state.Energy - 1);
+        var wisp = combat.CreateCard<Wisp>(owner);
+        state.Hand.AddInternal(wisp);
+        state.Hand.AddInternal(combat.CreateCard<Bludgeon>(owner));
+        var root = KernelSession.Capture(combat);
+        Check(RolloutRun.ShouldHold(root, party, owner, wisp),
+            "Wisp with 1 energy and no card its +1 energy can unlock must be held, not "
+            + "exhausted for an energy nobody can spend.");
+        var first = KernelTournament.FirstActions(root, party, topK: 20,
+            new TournamentOptions(TopK: 20, IncludePotions: false));
+        Check(first.Any(action => action.EndTurn),
+            "the hold rule must put an end-turn candidate into the tournament's first actions");
+        Console.WriteLine("PASS: a wasted Wisp is held, and ending the turn is a real first action.");
+    }
+
+    // CHECKED (R2) 2026-09-22: making the non-energy hold branch return false turns this
+    // red, verbatim:
+    //   System.Exception: Piercing Wail into a turn whose attack is already fully blocked
+    //   must be held, not exhausted for 2 damage.
+    private static void HoldOptionAppearsForLowThreatExhaust()
+    {
+        var (party, combat) = Board("HOLD-WAIL");
+        var owner = party[0];
+        var state = owner.PlayerCombatState!;
+        foreach (var card in state.Hand.Cards.ToArray()) state.Hand.RemoveInternal(card);
+        if (state.Energy > 1) state.LoseEnergy(state.Energy - 1);
+        owner.Creature.GainBlockInternal(50);
+        var wail = combat.CreateCard<PiercingWail>(owner);
+        state.Hand.AddInternal(wail);
+        var root = KernelSession.Capture(combat);
+        Check(RolloutRun.ShouldHold(root, party, owner, wail),
+            "Piercing Wail into a turn whose attack is already fully blocked must be held, "
+            + "not exhausted for 2 damage.");
+        var first = KernelTournament.FirstActions(root, party, topK: 20,
+            new TournamentOptions(TopK: 20, IncludePotions: false));
+        Check(first.Any(action => action.EndTurn),
+            "the low-threat hold rule must put an end-turn candidate into the tournament's first actions");
+        Console.WriteLine("PASS: a low-threat Piercing Wail is held, and ending the turn is a real first action.");
     }
 
     // (8) A turn-boundary truncation must say WHICH pending choice stopped it. The bare

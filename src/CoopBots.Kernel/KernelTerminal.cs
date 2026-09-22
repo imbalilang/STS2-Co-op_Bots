@@ -61,7 +61,13 @@ public sealed record TerminalRecord(
     string CutoffReason,
     IReadOnlyList<int> PostCombatHp,
     int IrreversibleLoss,
-    double ResourcesConsumed)
+    double ResourcesConsumed,
+    // Cards/gold still held by a thief at the end of the line. This is not HP: a line that
+    // let a Thieving Hopper escape at full health has permanently thinned the deck, and the
+    // 2026-09-22 live report was exactly that — the bot blocked the steal, survived, and lost
+    // a key card. The simulator already counts this in SimulatedCombatState.Theft; the
+    // terminal record just has to carry it so the tournament can compare it.
+    int OutstandingStolenResource = 0)
 {
     public bool Verified => Kind == EvidenceKind.VerifiedTerminal;
 
@@ -96,7 +102,8 @@ public sealed record TerminalRecord(
             CutoffReason: cutoffReason,
             PostCombatHp: hp,
             IrreversibleLoss: terminal ? dead : 0,
-            ResourcesConsumed: 0);
+            ResourcesConsumed: 0,
+            OutstandingStolenResource: session.OutstandingStolenResource);
     }
 }
 
@@ -156,7 +163,13 @@ public static class TerminalComparer
         var loss = b.IrreversibleLoss.CompareTo(a.IrreversibleLoss);
         if (loss != 0) return loss;
 
-        // 3. Then the resources the plan costs the party.
+        // 3. Fewer unrecovered stolen cards/gold is better. A thief that escapes is a
+        //    permanent deck/gold loss, not a hit point; the live report was a bot that
+        //    out-blocked the theft and lost a key card while ending at high HP.
+        var theft = b.OutstandingStolenResource.CompareTo(a.OutstandingStolenResource);
+        if (theft != 0) return theft;
+
+        // 4. Then the resources the plan costs the party.
         var utility = ResourceUtility(a, config).CompareTo(ResourceUtility(b, config));
         if (utility != 0) return utility;
         return 0;

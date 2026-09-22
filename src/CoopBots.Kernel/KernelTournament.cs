@@ -98,6 +98,7 @@ public static class KernelTournament
     {
         var scored = new List<(KernelTeamSearch.Action Action, double Score, ActionRole Role)>();
         var seenCardStates = new Dictionary<string, int>(StringComparer.Ordinal);
+        var party = root.Party.Count > 0 ? root.Party : actors;
         foreach (var player in actors)
         {
             if (!root.CanAct(player)) continue;
@@ -155,6 +156,14 @@ public static class KernelTournament
                     CardStateKey: key, CardStateOccurrence: occurrence),
                     (lethal ? 1e9 : 0) + damage, role));
             }
+            // NOT PLAYING IS A CANDIDATE, not an absence of one. Only added when a cheap
+            // hold rule actually fires, so a normal turn still offers every card and no
+            // pass; Wisp with a wasted energy gain and Piercing Wail into a 2-damage turn
+            // are exactly the cases where the tournament must be able to choose “end the
+            // turn and keep the card”. The roll-out then decides whether holding wins.
+            if (root.Hand(player).Any(card => RolloutRun.ShouldHold(root, party, player, card)))
+                scored.Add((new KernelTeamSearch.Action(player, null, null, EndTurn: true), 1e6,
+                    ActionRole.Pass));
         }
 
         // COVERAGE BEFORE SCORE. When the deadline binds — 53% of the 2026-09-22 live
@@ -180,8 +189,8 @@ public static class KernelTournament
         }
         foreach (var role in new[]
                  {
-                     ActionRole.Lethal, ActionRole.Potion, ActionRole.Damage, ActionRole.Block,
-                     ActionRole.Power, ActionRole.Other,
+                     ActionRole.Pass, ActionRole.Lethal, ActionRole.Potion, ActionRole.Damage,
+                     ActionRole.Block, ActionRole.Power, ActionRole.Other,
                  })
             TakeFirst(entry => entry.Role == role);
         foreach (var player in ranked.Select(entry => entry.Action.Player).Distinct())
@@ -197,7 +206,7 @@ public static class KernelTournament
     /// across the card types when the budget cuts the list; it is deliberately cheaper and
     /// blunter than the evaluator.
     /// </summary>
-    private enum ActionRole { Lethal, Damage, Block, Power, Other, Potion }
+    private enum ActionRole { Pass, Lethal, Damage, Block, Power, Other, Potion }
 }
 
 /// <summary>
@@ -442,7 +451,18 @@ public sealed class TournamentRun
             {
                 if (BudgetSpent(watch)) { stop = "deadline"; return OpenOutcome.Deadline; }
                 var candidate = candidates[candidateIndex];
-                if (candidate.Potion is { } potion)
+                if (candidate.EndTurn)
+                {
+                    var forked = root.Fork();
+                    if (!forked.EndTurn(candidate.Player, rolloutOptions.MaxRounds, out _))
+                    {
+                        NextCandidate();
+                        continue;
+                    }
+                    branch = forked;
+                    currentAction = candidate;
+                }
+                else if (candidate.Potion is { } potion)
                 {
                     var forked = root.Fork();
                     if (!forked.UsePotion(potion, candidate.Target, out _)) { NextCandidate(); continue; }

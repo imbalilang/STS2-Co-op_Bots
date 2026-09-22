@@ -123,6 +123,9 @@ public sealed partial class KernelSession
         return Hp(enemy) <= 0 ? 0 : Math.Max(0, (int)HookMirrors.ModifyDamage(simulator, target, enemy, raw, ValueProp.Move, null, null));
     }
 
+    /// <summary>Cards/gold still held by a thief in this branch. See TerminalRecord.</summary>
+    public int OutstandingStolenResource => Combat.OutstandingStolenResource(simulator);
+
     /// <summary>
     /// Strength a later round would have back: temporary Strength powers are
     /// removed at the enemy side turn end, so a this-turn debuff must not be
