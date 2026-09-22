@@ -130,6 +130,45 @@ internal static class RouteScenarios
             throw new Exception($"The second shop must be valued with the remaining purse: {shops?.Score:F2} vs {expected:F2}.");
         Console.WriteLine("PASS: route planner propagates gold state between rooms.");
 
+        // Rich purse (>= 500): reaching a shop becomes the route's first job, even when
+        // the shop is far and a near elite is the better immediate room.
+        // CHECKED (R2) 2026-09-22: removing the RichGoldThreshold branch turns this red,
+        // verbatim:
+        //   System.Exception: A 500+ gold shop must be worth far more than a spent purse's
+        //   shop (40.0 vs 40.0).
+        if (RoutePlanner.GoldTier(500) != 3 || RoutePlanner.RepresentativeGold(3) < 500)
+            throw new Exception("500 gold must have its own tier so a shop can spend it.");
+        var richShop = RoutePlanner.ValueForNode(MapPointType.Shop, 2, 3, 0, 20, .5, 1);
+        var spentShop = RoutePlanner.ValueForNode(MapPointType.Shop, 2, 2, 0, 20, .5, 1);
+        if (!(richShop > spentShop + 300))
+            throw new Exception($"A 500+ gold shop must be worth far more than a spent purse's shop "
+                + $"({richShop:F1} vs {spentShop:F1}).");
+        var richRouteStart = new MapPoint(0, 0) { PointType = MapPointType.Monster };
+        var nearElite = new MapPoint(0, 1) { PointType = MapPointType.Elite };
+        var far1 = new MapPoint(1, 1) { PointType = MapPointType.Monster };
+        var cursor = far1;
+        for (var row = 2; row <= 5; row++)
+        {
+            var next = new MapPoint(1, row) { PointType = MapPointType.Monster };
+            cursor.AddChildPoint(next);
+            cursor = next;
+        }
+        var farShop = new MapPoint(1, 6) { PointType = MapPointType.Shop };
+        cursor.AddChildPoint(farShop);
+        var purseBoss = new MapPoint(0, 7) { PointType = MapPointType.Boss };
+        richRouteStart.AddChildPoint(nearElite);
+        richRouteStart.AddChildPoint(far1);
+        nearElite.AddChildPoint(purseBoss);
+        farShop.AddChildPoint(purseBoss);
+        double RichRouteValue(MapPointType type, int hp, int gold) =>
+            RoutePlanner.ValueForNode(type, hp, gold, 0, 20, .5, 1);
+        var richRoute = RoutePlanner.Plan(richRouteStart, purseBoss, RichRouteValue,
+            healthTier: 2, goldTier: RoutePlanner.GoldTier(600));
+        if (richRoute is null || !richRoute.Path.Any(point => point.PointType == MapPointType.Shop))
+            throw new Exception("500+ gold must route to a far shop instead of a near elite "
+                + $"(path={string.Join(">", richRoute?.Path.Select(p => p.PointType) ?? Enumerable.Empty<MapPointType>())}).");
+        Console.WriteLine("PASS: 500+ gold routes to a far shop instead of taking a better near room.");
+
         // Elites scale with the act and demand a finished deck: a healthy Act 2
         // elite with an unfinished deck must be worth far less than an Act 1 one.
         var strongAct1 = RoutePlanner.NodeValue(MapPointType.Elite, .9, 120, 0, 20, .8);

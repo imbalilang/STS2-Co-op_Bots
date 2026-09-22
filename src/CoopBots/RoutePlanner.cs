@@ -122,16 +122,43 @@ internal static class RoutePlanner
         // returns null rather than a route that ends in one). So the executability rule
         // rides on machinery that already exists instead of a second filter in the search.
         Func<MapPointType, int, int, double> Value = (type, hpTier, goldTier) =>
-            !IsBuildable(type, act) ? UnreachableValue
-            : NodeValue(type, RepresentativeHealth(hpTier), (int)RepresentativeGold(goldTier), act, deckSize, maturity)
-            + (type == MapPointType.Shop ? Math.Min(15, shoppers * 5) : 0);
+            ValueForNode(type, hpTier, goldTier, act, deckSize, maturity, shoppers);
         return Plan(start, boss, Value, Tier(health, .4, .75), GoldTier(human.Gold));
     }
 
+    /// <summary>
+    /// One node's route value with the state the DP carries. Kept separate from the
+    /// closure so the rich-shop rule is testable without building a whole RunState/map.
+    /// </summary>
+    internal static double ValueForNode(MapPointType type, int hpTier, int goldTier, int act,
+        int deckSize, double maturity, int shoppers)
+    {
+        if (!IsBuildable(type, act)) return UnreachableValue;
+        var value = NodeValue(type, RepresentativeHealth(hpTier), (int)RepresentativeGold(goldTier),
+            act, deckSize, maturity);
+        return type == MapPointType.Shop ? value + Math.Min(15, shoppers * 5) : value;
+    }
+
+    /// <summary>
+    /// Gold at or above this makes “reach a shop and spend it” the route's first job.
+    /// The live case was 500+ gold while the planner kept shopping for value as if the
+    /// purse would still be there next act; the gold is dead weight until spent, and the
+    /// route is the only thing that can get it to a counter.
+    /// </summary>
+    internal const int RichGoldThreshold = 500;
+
+    /// <summary>
+    /// A rich shop is worth far more than a normal one. It is still a finite node score,
+    /// so a map whose only path runs through something unbuildable remains unreachable;
+    /// the 0.92 discount then makes the NEAREST shop the best rich route.
+    /// </summary>
+    private const double RichShopValue = 450;
+
     internal static int Tier(double ratio, double low, double high) => ratio < low ? 0 : ratio < high ? 1 : 2;
-    internal static int GoldTier(int gold) => gold < 100 ? 0 : gold < 250 ? 1 : 2;
+    internal static int GoldTier(int gold) =>
+        gold < 100 ? 0 : gold < 250 ? 1 : gold < RichGoldThreshold ? 2 : 3;
     internal static double RepresentativeHealth(int tier) => tier switch { 0 => .3, 1 => .6, _ => .9 };
-    internal static double RepresentativeGold(int tier) => tier switch { 0 => 50, 1 => 180, _ => 350 };
+    internal static double RepresentativeGold(int tier) => tier switch { 0 => 50, 1 => 180, 2 => 350, _ => 600 };
 
     /// <summary>
     /// State-propagating DP: the value of a room depends on the resources the
@@ -146,12 +173,15 @@ internal static class RoutePlanner
 
         static (int Health, int Gold) Advance(MapPointType type, int health, int gold) => type switch
         {
-            MapPointType.Monster => (Math.Max(0, health - 1), Math.Min(2, gold + 1)),
-            MapPointType.Elite => (Math.Max(0, health - 2), Math.Min(2, gold + 1)),
+            // The >=500 "rich" tier has to SURVIVE the rooms between it and the shop, or
+            // the shop cannot be found in time. It must not be CREATED by a fight either:
+            // tier 2 is 250-499, and a normal room reward does not always cross 500.
+            MapPointType.Monster => (Math.Max(0, health - 1), gold >= 3 ? 3 : Math.Min(2, gold + 1)),
+            MapPointType.Elite => (Math.Max(0, health - 2), gold >= 3 ? 3 : Math.Min(2, gold + 1)),
             MapPointType.RestSite => (Math.Min(2, health + 2), gold),
             MapPointType.Shop => (health, Math.Max(0, gold - 1)),
-            MapPointType.Treasure => (health, Math.Min(2, gold + 1)),
-            MapPointType.Unknown => (health, Math.Min(2, gold + 1)),
+            MapPointType.Treasure => (health, gold >= 3 ? 3 : Math.Min(2, gold + 1)),
+            MapPointType.Unknown => (health, gold >= 3 ? 3 : Math.Min(2, gold + 1)),
             _ => (health, gold),
         };
 
@@ -227,7 +257,9 @@ internal static class RoutePlanner
             // wasted step, and the penalty now says so. Deliberately NOT an absolute exclusion:
             // a shop that is the only way forward must stay reachable, and -60 loses to almost
             // everything without becoming unreachable.
-            MapPointType.Shop => gold >= ShopRemovalCost ? 35 : -60,
+            MapPointType.Shop => gold >= RichGoldThreshold
+                ? RichShopValue
+                : gold >= ShopRemovalCost ? 35 : -60,
             MapPointType.Elite => EliteValue(health, act, maturity),
             MapPointType.Treasure => 45,
             MapPointType.Monster => monster,
