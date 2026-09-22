@@ -103,26 +103,32 @@ internal static class RoutePlanner
         }
     }
 
-    internal static Route? Plan(RunState state, Player human)
+    internal static Route? Plan(RunState state, Player human, bool teamRoute = false)
     {
         var start = state.CurrentMapPoint ?? state.Map.StartingMapPoint;
         var boss = state.Map.BossMapPoint;
         if (start is null || boss is null) return null;
-        var health = state.Players.Where(p => p.Creature.IsAlive)
+        var alive = state.Players.Where(p => p.Creature.IsAlive).ToArray();
+        var health = alive
             .Select(p => (double)p.Creature.CurrentHp / Math.Max(1, p.Creature.MaxHp))
             .DefaultIfEmpty(1).Min();
-        var shoppers = state.Players.Count(p => p.Creature.IsAlive && p.Gold >= 100);
+        var shoppers = alive.Count(p => p.Gold >= 100);
         var act = state.CurrentActIndex;
-        var deckSize = human.Deck.Cards.Count;
+        // ALL-BOT ROUTE: one shared vote. MapSelectionSynchronizer picks a RANDOM
+        // submitted coordinate, so four per-seat routes can random-walk the team past
+        // the room the healthiest deck wanted. Use the party's average deck when every
+        // seat is driven, and the same inputs for every seat, so all four votes agree.
+        var deckPlayers = teamRoute && alive.Length > 0 ? alive : new[] { human };
+        var deckSize = (int)Math.Round(deckPlayers.Average(p => (double)p.Deck.Cards.Count));
         // Walk the act with resource state: a second rest is worth less than the
         // first, a shop after spending is worth less than one while rich.
-        var maturity = DeckMaturity(human);
+        var maturity = deckPlayers.Average(DeckMaturity);
         // A room the game cannot build is not merely worth less — it is unreachable, and
         // the DP already reads non-finite as unreachable (it skips such children and
         // returns null rather than a route that ends in one). So the executability rule
         // rides on machinery that already exists instead of a second filter in the search.
         Func<MapPointType, int, int, double> Value = (type, hpTier, goldTier) =>
-            ValueForNode(type, hpTier, goldTier, act, deckSize, maturity, shoppers);
+            ValueForNode(type, hpTier, goldTier, act, deckSize, maturity, shoppers, teamRoute);
         return Plan(start, boss, Value, Tier(health, .4, .75), GoldTier(human.Gold));
     }
 
@@ -131,11 +137,11 @@ internal static class RoutePlanner
     /// closure so the rich-shop rule is testable without building a whole RunState/map.
     /// </summary>
     internal static double ValueForNode(MapPointType type, int hpTier, int goldTier, int act,
-        int deckSize, double maturity, int shoppers)
+        int deckSize, double maturity, int shoppers, bool teamRoute = false)
     {
         if (!IsBuildable(type, act)) return UnreachableValue;
         var value = NodeValue(type, RepresentativeHealth(hpTier), (int)RepresentativeGold(goldTier),
-            act, deckSize, maturity);
+            act, deckSize, maturity, teamRoute);
         return type == MapPointType.Shop ? value + Math.Min(15, shoppers * 5) : value;
     }
 
@@ -238,7 +244,7 @@ internal static class RoutePlanner
     private const int ShopRemovalCost = 75;
 
     internal static double NodeValue(MapPointType type, double health, int gold, int act, int deckSize,
-        double maturity = .5)
+        double maturity = .5, bool teamRoute = false)
     {
         var unknown = (act <= 0 ? 22 : act == 1 ? 16 : 13) - (health < .4 ? 12 : 0);
         var monster = (act <= 0 ? 9 : act == 1 ? 7 : 5) + (deckSize < 15 ? 4 : 0) - (health < .4 ? 25 : 0);
@@ -260,7 +266,7 @@ internal static class RoutePlanner
             MapPointType.Shop => gold >= RichGoldThreshold
                 ? RichShopValue
                 : gold >= ShopRemovalCost ? 35 : -60,
-            MapPointType.Elite => EliteValue(health, act, maturity),
+            MapPointType.Elite => EliteValue(health, act, maturity, teamRoute),
             MapPointType.Treasure => 45,
             MapPointType.Monster => monster,
             MapPointType.Unknown => unknown,
@@ -270,14 +276,20 @@ internal static class RoutePlanner
     }
 
     // Elites scale much harder than the act's normal fights, so their value must
-    // fall with the act and with how ready the deck is: a healthy team with an
-    // unfinished deck should still skip an Act 2/3 elite.
-    private static double EliteValue(double health, int act, double maturity)
+    // fall with the act and with how ready the deck is. A healthy team with a
+    // decent deck should still TAKE the act-1/2 elite: the relic/gold/card is the
+    // payoff that makes the boss winnable, and "avoid every elite to save HP"
+    // under-builds the exact deck the boss checks. Act 3 stays cautious unless the
+    // deck is genuinely mature; the all-bot team route adds a small aggression
+    // term because there is no human seat whose HP must be protected.
+    private static double EliteValue(double health, int act, double maturity, bool teamRoute)
     {
         if (health < .7) return -45;
-        var byAct = act <= 0 ? 22 : act == 1 ? 2 : -16;
+        var byAct = act <= 0 ? 28 : act == 1 ? 14 : -8;
         var deckAdjust = (Math.Clamp(maturity, 0, 1) - 0.55) * 60;
-        return byAct + deckAdjust;
+        var healthyBonus = health >= .85 ? 8 : 0;
+        var teamBonus = teamRoute ? 6 : 0;
+        return byAct + deckAdjust + healthyBonus + teamBonus;
     }
 
     /// <summary>

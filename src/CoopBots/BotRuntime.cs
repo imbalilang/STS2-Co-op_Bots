@@ -831,7 +831,8 @@ public static class BotRuntime
                 foreach (var (skipped, why) in RoutePlanner.UnbuildableChildren(state))
                     Log.Info($"CoopBots route: refusing to travel to {skipped} — {why}; "
                         + "entering it throws and strands the run (vanilla, not route preference).");
-                if (RoutePlanner.Plan(state, player) is not { Path.Count: > 1 } route)
+                var allBots = humanVotes.Count == 0 && bots.Count == state.Players.Count;
+                if (RoutePlanner.Plan(state, player, teamRoute: allBots) is not { Path.Count: > 1 } route)
                 {
                     // Name EVERY refused node, not just the start's children: the blocking one is
                     // usually deeper, and a silent children-log nearly cleared the exclusion that

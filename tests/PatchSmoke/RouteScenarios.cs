@@ -179,6 +179,35 @@ internal static class RouteScenarios
             throw new Exception("An elite at low health must stay strongly negative regardless of act.");
         Console.WriteLine("PASS: elite value falls with later acts and an unfinished deck.");
 
+        // ALL-BOT ROUTE: a healthy team must proactively take the elite in acts 1/2,
+        // where the relic/gold/card is what the boss check needs. Act 3 stays cautious
+        // until the deck is actually mature.
+        // CHECKED (R2) 2026-09-23: zeroing the healthy/team bonuses and restoring the old
+        // act bases turns this red, verbatim:
+        //   System.Exception: A healthy all-bot Act 1 must prefer the elite over a safe
+        //   unknown (19.0 vs 22.0).
+        var teamEliteAct1 = RoutePlanner.NodeValue(MapPointType.Elite, .9, 120, 0, 20, .5, teamRoute: true);
+        var safeUnknownAct1 = RoutePlanner.NodeValue(MapPointType.Unknown, .9, 120, 0, 20, .5);
+        if (!(teamEliteAct1 > safeUnknownAct1))
+            throw new Exception($"A healthy all-bot Act 1 must prefer the elite over a safe unknown "
+                + $"({teamEliteAct1:F1} vs {safeUnknownAct1:F1}).");
+        var teamEliteAct2 = RoutePlanner.NodeValue(MapPointType.Elite, .9, 120, 1, 20, .5, teamRoute: true);
+        var safeUnknownAct2 = RoutePlanner.NodeValue(MapPointType.Unknown, .9, 120, 1, 20, .5);
+        if (!(teamEliteAct2 > safeUnknownAct2))
+            throw new Exception($"A healthy all-bot Act 2 must prefer the elite over a safe unknown "
+                + $"({teamEliteAct2:F1} vs {safeUnknownAct2:F1}).");
+        var teamEliteAct3 = RoutePlanner.NodeValue(MapPointType.Elite, .9, 120, 2, 20, .5, teamRoute: true);
+        var safeUnknownAct3 = RoutePlanner.NodeValue(MapPointType.Unknown, .9, 120, 2, 20, .5);
+        if (!(teamEliteAct3 < safeUnknownAct3))
+            throw new Exception($"Act 3 with an unfinished deck must stay cautious about elites "
+                + $"({teamEliteAct3:F1} vs {safeUnknownAct3:F1}).");
+        var matureEliteAct3 = RoutePlanner.NodeValue(MapPointType.Elite, .9, 120, 2, 20, .8, teamRoute: true);
+        if (!(matureEliteAct3 > safeUnknownAct3))
+            throw new Exception($"A genuinely mature all-bot Act 3 deck may take the elite "
+                + $"({matureEliteAct3:F1} vs {safeUnknownAct3:F1}).");
+        Console.WriteLine("PASS: a healthy all-bot party proactively takes act-1/2 elites and "
+            + "only takes act-3 elites with a mature deck.");
+
         // Deck maturity: many non-curse cards plus scaling powers must read far
         // higher than an empty deck.
         var deckBot = Player.CreateForNewRun<Deprived>(UnlockState.all, 1);
