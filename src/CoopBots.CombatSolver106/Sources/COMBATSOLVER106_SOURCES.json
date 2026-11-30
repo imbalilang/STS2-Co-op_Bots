@@ -1,0 +1,1046 @@
+{
+  "repo": "https://github.com/Torch1230/CombatSolver",
+  "tag": "v1.0.6",
+  "commit": "b3398d8ed09972c25cbc25669f41ec18b0af94df",
+  "license": "MIT",
+  "namespaces": "unchanged (assembly-isolated)",
+  "generated_files": [
+    "Generated/AssemblyInfo.cs"
+  ],
+  "patches": [
+    {
+      "path": "src/Runtime/Entry.cs",
+      "description": "remove [ModInitializer]; dependency library must not self-initialize"
+    },
+    {
+      "path": "src/HotKernel/Import/HotRootBuilder.cs",
+      "description": "per-seat capture: BuildFromLive takes an explicit player"
+    },
+    {
+      "path": "src/Search/GrowthPolicy.cs",
+      "description": "per-seat capture: MadScience growth capacity reads the captured seat"
+    },
+    {
+      "path": "src/Search/GrowthOpportunityPolicy.cs",
+      "description": "per-seat capture: growth opportunity capture takes the captured seat"
+    },
+    {
+      "path": "src/Runtime/CombatRootSnapshot.cs",
+      "description": "per-seat capture: root snapshot takes an explicit player"
+    },
+    {
+      "path": "src/Runtime/SolverDisplayNames.cs",
+      "description": "per-seat display names for the captured seat"
+    },
+    {
+      "path": "src/Runtime/SolverController.cs",
+      "description": "local-player call site adjusted for the per-seat growth signature"
+    }
+  ],
+  "friends": [
+    "CoopBots.Kernel",
+    "PatchSmoke"
+  ],
+  "files": [
+    {
+      "path": "src/Api/CombatShowcaseApi.cs",
+      "source_sha256": "a01b5b499f0064a9a52b76c0504769eb1b62629abd18cbc9f9552ad44036b825",
+      "staged_sha256": "a01b5b499f0064a9a52b76c0504769eb1b62629abd18cbc9f9552ad44036b825"
+    },
+    {
+      "path": "src/Api/LiveAutoPilotApi.cs",
+      "source_sha256": "5576f2bfae03f5a3d0ca68271fccfa65ebbc0f813ceb7f7d5b7402cfb6b60404",
+      "staged_sha256": "5576f2bfae03f5a3d0ca68271fccfa65ebbc0f813ceb7f7d5b7402cfb6b60404"
+    },
+    {
+      "path": "src/Api/PreCombatForecastApi.cs",
+      "source_sha256": "22e8a32e6dd2387de7afe81cfe64b4a8106c8519c544b22fdb20fbb11db69efa",
+      "staged_sha256": "22e8a32e6dd2387de7afe81cfe64b4a8106c8519c544b22fdb20fbb11db69efa"
+    },
+    {
+      "path": "src/Api/PreCombatForecastContracts.cs",
+      "source_sha256": "4e7da24e88c1b571e6f0fa192c801542c586b0d16cf67dbbefaa64e5c7909894",
+      "staged_sha256": "4e7da24e88c1b571e6f0fa192c801542c586b0d16cf67dbbefaa64e5c7909894"
+    },
+    {
+      "path": "src/Api/PreCombatForecastWorker.cs",
+      "source_sha256": "85a2c3b6f2278e63ccb64dca78213e4798e5a6f0dab34f34aaf57ee28dd1fedf",
+      "staged_sha256": "85a2c3b6f2278e63ccb64dca78213e4798e5a6f0dab34f34aaf57ee28dd1fedf"
+    },
+    {
+      "path": "src/Api/PreCombatForecastWorker.Idle.cs",
+      "source_sha256": "ffc2da8d94af5d2b75bc1707d9684598362ebf5695928c28de1dfceb1a80c4da",
+      "staged_sha256": "ffc2da8d94af5d2b75bc1707d9684598362ebf5695928c28de1dfceb1a80c4da"
+    },
+    {
+      "path": "src/Api/PreCombatLiveStateSnapshot.cs",
+      "source_sha256": "6bcaefebd520c599766edbda40cc72f4c267f4a9a8c60857908a7fd35957b5f4",
+      "staged_sha256": "6bcaefebd520c599766edbda40cc72f4c267f4a9a8c60857908a7fd35957b5f4"
+    },
+    {
+      "path": "src/Api/PreCombatRunSerialization.cs",
+      "source_sha256": "26505cffea1dfb086a613980cf649e5a11b85d7f63de964c47f341ebd64c2f64",
+      "staged_sha256": "26505cffea1dfb086a613980cf649e5a11b85d7f63de964c47f341ebd64c2f64"
+    },
+    {
+      "path": "src/Diagnostics/PerformanceLifecycle.cs",
+      "source_sha256": "91c877ad10ddfb66d9423d02cd73bf6333dadf6b544993382c1fee52e2bd452d",
+      "staged_sha256": "91c877ad10ddfb66d9423d02cd73bf6333dadf6b544993382c1fee52e2bd452d"
+    },
+    {
+      "path": "src/Diagnostics/PerformanceRecording.cs",
+      "source_sha256": "13e9fb54956ec2e1ed6c13a53a2f3d7a7ea036c6a7d15bbdbf836ce669e0807d",
+      "staged_sha256": "13e9fb54956ec2e1ed6c13a53a2f3d7a7ea036c6a7d15bbdbf836ce669e0807d"
+    },
+    {
+      "path": "src/Diagnostics/PerformanceSession.cs",
+      "source_sha256": "e9b72e39481e9d2371cf002a19a50f8093b18bb449a4d675429bae3b6418d333",
+      "staged_sha256": "e9b72e39481e9d2371cf002a19a50f8093b18bb449a4d675429bae3b6418d333"
+    },
+    {
+      "path": "src/Engine/Common/PredictionUnsupportedException.cs",
+      "source_sha256": "9b39dd990dc1ec885f87b40b756fdb5f65d7a75c8fe419a67751b0eb79ebbd72",
+      "staged_sha256": "9b39dd990dc1ec885f87b40b756fdb5f65d7a75c8fe419a67751b0eb79ebbd72"
+    },
+    {
+      "path": "src/HotKernel/Import/HotContinuationStamp.cs",
+      "source_sha256": "01fc82556259ccb77d691c62f823faac66751883e16bbbedf28c0df88ddfeab1",
+      "staged_sha256": "01fc82556259ccb77d691c62f823faac66751883e16bbbedf28c0df88ddfeab1"
+    },
+    {
+      "path": "src/HotKernel/Import/HotImportSupport.cs",
+      "source_sha256": "6bdeb05802ee816c4ac225bbe442d2d8e0904ad3c512d81d60ad477479de42d0",
+      "staged_sha256": "6bdeb05802ee816c4ac225bbe442d2d8e0904ad3c512d81d60ad477479de42d0"
+    },
+    {
+      "path": "src/HotKernel/Import/HotRootBuilder.cs",
+      "source_sha256": "c033b84df4f0c94ff6ddc55e5cb47d6caca098edbf2a54ffac814f5e4f728f31",
+      "staged_sha256": "038db2a15e95780d6a39de325b2ee1c0af1e52923fa283b0260c3a326f144ab6"
+    },
+    {
+      "path": "src/HotKernel/Import/VanillaRootGate.cs",
+      "source_sha256": "a74afbf1d0b25afec02f403c156fc32d90ae7ea08465c67a9fab037b8fc0e81d",
+      "staged_sha256": "a74afbf1d0b25afec02f403c156fc32d90ae7ea08465c67a9fab037b8fc0e81d"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Cards.cs",
+      "source_sha256": "9c82fd94151d258c6c12c8f91e1c9e5935f8c53a491917a318232f47a1ec9fa7",
+      "staged_sha256": "9c82fd94151d258c6c12c8f91e1c9e5935f8c53a491917a318232f47a1ec9fa7"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Monsters.cs",
+      "source_sha256": "d319fdb72193a970d4d0f1bb43a916076a815fb5fe9c1343950bfec3fe62093b",
+      "staged_sha256": "d319fdb72193a970d4d0f1bb43a916076a815fb5fe9c1343950bfec3fe62093b"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Potions.cs",
+      "source_sha256": "a18ba4196b286ec9fa7ccd7aa7175e77470f2ae8612184b01f1bcfcac0faae76",
+      "staged_sha256": "a18ba4196b286ec9fa7ccd7aa7175e77470f2ae8612184b01f1bcfcac0faae76"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Powers.cs",
+      "source_sha256": "92a3d5ede9fa67c99b93b269aeeb0d057d8ce432ce81f122db616ef2f5c88021",
+      "staged_sha256": "92a3d5ede9fa67c99b93b269aeeb0d057d8ce432ce81f122db616ef2f5c88021"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Relics.cs",
+      "source_sha256": "f3d6edb235eac2fbb7a74b0d291f78c60c1cd61891142f9d32b2ee45d23f59fc",
+      "staged_sha256": "f3d6edb235eac2fbb7a74b0d291f78c60c1cd61891142f9d32b2ee45d23f59fc"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCombatRulesSnapshot.cs",
+      "source_sha256": "f0657aeccfe967fde535f1f4a18a7a256003b404fd27f9370b59ebd4e8f93cfb",
+      "staged_sha256": "f0657aeccfe967fde535f1f4a18a7a256003b404fd27f9370b59ebd4e8f93cfb"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotDefinitions.cs",
+      "source_sha256": "00657d832775324285fe8d7632bc380703279f7e2da7cba5c74ce5256242b6f4",
+      "staged_sha256": "00657d832775324285fe8d7632bc380703279f7e2da7cba5c74ce5256242b6f4"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotEnums.cs",
+      "source_sha256": "5a383c54b1a0da6daabf9c4be575397d57485e2d7ae0982cacf7305d1d01cd63",
+      "staged_sha256": "5a383c54b1a0da6daabf9c4be575397d57485e2d7ae0982cacf7305d1d01cd63"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotHookMask.cs",
+      "source_sha256": "1d5a9ebe9c04e8d901ce95aa77539bbfe834f42d7a8f23c8a70926aa0f061d51",
+      "staged_sha256": "1d5a9ebe9c04e8d901ce95aa77539bbfe834f42d7a8f23c8a70926aa0f061d51"
+    },
+    {
+      "path": "src/HotKernel/Rules/HotRules.cs",
+      "source_sha256": "c23252ded9d2553e517125194f051ece4e62c45501ad4195fb1c1b6461972f77",
+      "staged_sha256": "c23252ded9d2553e517125194f051ece4e62c45501ad4195fb1c1b6461972f77"
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotFoolTarot.cs",
+      "source_sha256": "433b0650b1771a00e81b0bcf7b1cc3b3436994bbddfe1e71b3c57c31465d36c0",
+      "staged_sha256": "433b0650b1771a00e81b0bcf7b1cc3b3436994bbddfe1e71b3c57c31465d36c0"
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotMonsters.cs",
+      "source_sha256": "281a17f0e01b08dd79398cf7ed4eafa7829774e18357db700c8a56409d7d589f",
+      "staged_sha256": "281a17f0e01b08dd79398cf7ed4eafa7829774e18357db700c8a56409d7d589f"
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotPotions.cs",
+      "source_sha256": "5be7ccdbd82420db99b19859692792d4a5bfcdc829d8938bf25048808366814d",
+      "staged_sha256": "5be7ccdbd82420db99b19859692792d4a5bfcdc829d8938bf25048808366814d"
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotRegentNecro.cs",
+      "source_sha256": "91ea29572ce10b421c33cb1d75793b7148d5a3c80692582df2d1a435db5a4a5f",
+      "staged_sha256": "91ea29572ce10b421c33cb1d75793b7148d5a3c80692582df2d1a435db5a4a5f"
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotRelics.cs",
+      "source_sha256": "d141112f9c02de2691bdfbeeb376b4af5cb078c3eb9edd1d43ad9284b8c55e08",
+      "staged_sha256": "d141112f9c02de2691bdfbeeb376b4af5cb078c3eb9edd1d43ad9284b8c55e08"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Bytecode.cs",
+      "source_sha256": "de485900dc9d56fb0368c3a88f25ad195e8fc039f3594ace4a2eaf4c77b52b57",
+      "staged_sha256": "de485900dc9d56fb0368c3a88f25ad195e8fc039f3594ace4a2eaf4c77b52b57"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.CardPlay.cs",
+      "source_sha256": "ef0a5e2b154253c9bb8ce0fac47a1d7c5c70bda097128682345597e60ffb23f9",
+      "staged_sha256": "ef0a5e2b154253c9bb8ce0fac47a1d7c5c70bda097128682345597e60ffb23f9"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Cards.Core.cs",
+      "source_sha256": "c65fdae0dc0c38d7914f119f2d76251442f9b030225a2a2fb333be9949302eb1",
+      "staged_sha256": "c65fdae0dc0c38d7914f119f2d76251442f9b030225a2a2fb333be9949302eb1"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Choices.cs",
+      "source_sha256": "506654f6b8e3876e1c6346affb3b5c6c896a7c3340f98e7ce7faf34a362e7b68",
+      "staged_sha256": "506654f6b8e3876e1c6346affb3b5c6c896a7c3340f98e7ce7faf34a362e7b68"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.cs",
+      "source_sha256": "e7bd02dd9c195f67b714e3a4b1f6741b4d73df26cca0f6fcf099e6fb964f7c07",
+      "staged_sha256": "e7bd02dd9c195f67b714e3a4b1f6741b4d73df26cca0f6fcf099e6fb964f7c07"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Damage.cs",
+      "source_sha256": "6088c1656eab73e48aae2b1d07c07b080c02f99250fcbdd4f8f060e4b5722341",
+      "staged_sha256": "6088c1656eab73e48aae2b1d07c07b080c02f99250fcbdd4f8f060e4b5722341"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Monsters.cs",
+      "source_sha256": "8786ee4ccf99f2a0e9afdbff76b5eb6796426f135e20bdb5ba6fd825a444d768",
+      "staged_sha256": "8786ee4ccf99f2a0e9afdbff76b5eb6796426f135e20bdb5ba6fd825a444d768"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Orbs.cs",
+      "source_sha256": "84ce9d892dcc76efe446f621716150ad2dd255c28c5c23b28ab2c2f1e3feb37c",
+      "staged_sha256": "84ce9d892dcc76efe446f621716150ad2dd255c28c5c23b28ab2c2f1e3feb37c"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Powers.cs",
+      "source_sha256": "b09fe846ea2cd1609788f9a80bd606421848dfa9b993c5918bd327ffa85f3ba3",
+      "staged_sha256": "b09fe846ea2cd1609788f9a80bd606421848dfa9b993c5918bd327ffa85f3ba3"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Turn.cs",
+      "source_sha256": "10d1e9aa88d480fb465f2404c17c87b2498dc2b9bc211c656599d8d41f3f8ffc",
+      "staged_sha256": "10d1e9aa88d480fb465f2404c17c87b2498dc2b9bc211c656599d8d41f3f8ffc"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCostModifiers.cs",
+      "source_sha256": "bd58c5808c3ccaea653493cf6322bcaccfc7b43f2debe5d45a9702ed0a3910a7",
+      "staged_sha256": "bd58c5808c3ccaea653493cf6322bcaccfc7b43f2debe5d45a9702ed0a3910a7"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotHookArgs.cs",
+      "source_sha256": "364f8971bae3642ca9c9520dceede315757590d52a9123447e0a9f8154e964fd",
+      "staged_sha256": "364f8971bae3642ca9c9520dceede315757590d52a9123447e0a9f8154e964fd"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotPiles.cs",
+      "source_sha256": "352f1256387d6395cd3b898de42f7e01bac290bc419256738e2e85bde84fcdf8",
+      "staged_sha256": "352f1256387d6395cd3b898de42f7e01bac290bc419256738e2e85bde84fcdf8"
+    },
+    {
+      "path": "src/HotKernel/Sim/HotRng.cs",
+      "source_sha256": "90068a4f1643bbad60639e05578cb9150754ba8571d3bb669fa32d8b0019b645",
+      "staged_sha256": "90068a4f1643bbad60639e05578cb9150754ba8571d3bb669fa32d8b0019b645"
+    },
+    {
+      "path": "src/HotKernel/State/CombatHotState.cs",
+      "source_sha256": "b010860bd04314fc65819e1d5ac42135a95808c6b74298a6587d8eee82ed5bfe",
+      "staged_sha256": "b010860bd04314fc65819e1d5ac42135a95808c6b74298a6587d8eee82ed5bfe"
+    },
+    {
+      "path": "src/HotKernel/State/HotColdSidecar.cs",
+      "source_sha256": "bbd9c9cba1509b5fd51d0995222b641f9bd80b37efeabe4fb5b4fc71bdefe13c",
+      "staged_sha256": "bbd9c9cba1509b5fd51d0995222b641f9bd80b37efeabe4fb5b4fc71bdefe13c"
+    },
+    {
+      "path": "src/HotKernel/State/HotExecScratch.cs",
+      "source_sha256": "0d14ee450b419f6d4f454fd683fb3957e1a7340c681e804e0f5a89bdd326b06c",
+      "staged_sha256": "0d14ee450b419f6d4f454fd683fb3957e1a7340c681e804e0f5a89bdd326b06c"
+    },
+    {
+      "path": "src/HotKernel/State/HotHash.cs",
+      "source_sha256": "adabfc6a98eba38dfd7b4712551375c2426693a349f61b13f9cd3a1e68d19049",
+      "staged_sha256": "adabfc6a98eba38dfd7b4712551375c2426693a349f61b13f9cd3a1e68d19049"
+    },
+    {
+      "path": "src/HotKernel/State/HotKeywords.cs",
+      "source_sha256": "b15dcc45de62746b96ee0466dd23736d0779dba4240bda9a4b8677a9fa4b84c8",
+      "staged_sha256": "b15dcc45de62746b96ee0466dd23736d0779dba4240bda9a4b8677a9fa4b84c8"
+    },
+    {
+      "path": "src/HotKernel/State/HotLimits.cs",
+      "source_sha256": "061450e8006fe83b0f3ab464a0d38486beff316f2a89609d06c95756f54a7444",
+      "staged_sha256": "061450e8006fe83b0f3ab464a0d38486beff316f2a89609d06c95756f54a7444"
+    },
+    {
+      "path": "src/HotKernel/State/HotStatePacker.cs",
+      "source_sha256": "2fe8a9b7f8135abe9cd52365dc16c4beab03793b81b9a854ac850479229429ed",
+      "staged_sha256": "2fe8a9b7f8135abe9cd52365dc16c4beab03793b81b9a854ac850479229429ed"
+    },
+    {
+      "path": "src/HotKernel/State/HotStructs.cs",
+      "source_sha256": "043e8e5817a95a5edc8e92004dc2f104ee0aac6e74ed5a3d624e80e9885fef41",
+      "staged_sha256": "043e8e5817a95a5edc8e92004dc2f104ee0aac6e74ed5a3d624e80e9885fef41"
+    },
+    {
+      "path": "src/HotKernel/State/PackedStateArena.cs",
+      "source_sha256": "ef38ab242e328ea4aa5d71c59cdfe975abdce88f3cb62a2dc550b97cfb3bedec",
+      "staged_sha256": "ef38ab242e328ea4aa5d71c59cdfe975abdce88f3cb62a2dc550b97cfb3bedec"
+    },
+    {
+      "path": "src/HotSearch/HotBeamRetention.cs",
+      "source_sha256": "08b9b868668284926064cd01d04164c2d30039deb3f5736b17b5037715e0b1a7",
+      "staged_sha256": "08b9b868668284926064cd01d04164c2d30039deb3f5736b17b5037715e0b1a7"
+    },
+    {
+      "path": "src/HotSearch/HotEndTurnRiskEvaluator.cs",
+      "source_sha256": "253452aa6ca90bf0bf0b694fa9b284f47c993441abfaccde012ecd2004e42b32",
+      "staged_sha256": "253452aa6ca90bf0bf0b694fa9b284f47c993441abfaccde012ecd2004e42b32"
+    },
+    {
+      "path": "src/HotSearch/HotEvaluator.cs",
+      "source_sha256": "20a568fa2f67e496b828964065a5da559ee71f8eb164eb78515ca02c6ff89d35",
+      "staged_sha256": "20a568fa2f67e496b828964065a5da559ee71f8eb164eb78515ca02c6ff89d35"
+    },
+    {
+      "path": "src/HotSearch/HotNodeArena.cs",
+      "source_sha256": "572ffec3380a8cb4dbc61cdb1df9709c838f57ba0e6b829b451b4fca1cf4d38d",
+      "staged_sha256": "572ffec3380a8cb4dbc61cdb1df9709c838f57ba0e6b829b451b4fca1cf4d38d"
+    },
+    {
+      "path": "src/HotSearch/HotParallelExpander.cs",
+      "source_sha256": "3bdffdf7929c74489aac3e5909ad17e1e9dd701cfc95a0488c14986bcc5de118",
+      "staged_sha256": "3bdffdf7929c74489aac3e5909ad17e1e9dd701cfc95a0488c14986bcc5de118"
+    },
+    {
+      "path": "src/HotSearch/HotPlanMaterializer.cs",
+      "source_sha256": "cdd5d69ff3b07b3a3b7d3dddc744b678ea5ff001a845cd84a5df7906f2babfb3",
+      "staged_sha256": "cdd5d69ff3b07b3a3b7d3dddc744b678ea5ff001a845cd84a5df7906f2babfb3"
+    },
+    {
+      "path": "src/HotSearch/HotPotionPolicy.cs",
+      "source_sha256": "d7aed67be4cb7ccf4ee6416b0f4507a00a467fdf75ff9cdc0d0293b17937a49a",
+      "staged_sha256": "d7aed67be4cb7ccf4ee6416b0f4507a00a467fdf75ff9cdc0d0293b17937a49a"
+    },
+    {
+      "path": "src/HotSearch/HotRolloutEvaluator.cs",
+      "source_sha256": "e29e48dc057a9cccd4ce94539ed97c6d248d97c47919a1b4d7bf6576978113b9",
+      "staged_sha256": "e29e48dc057a9cccd4ce94539ed97c6d248d97c47919a1b4d7bf6576978113b9"
+    },
+    {
+      "path": "src/HotSearch/HotRouteQuality.cs",
+      "source_sha256": "b7a4d5ea08644fee457d45ae62e9fa21e5535958ddc456026da01b63c1202213",
+      "staged_sha256": "b7a4d5ea08644fee457d45ae62e9fa21e5535958ddc456026da01b63c1202213"
+    },
+    {
+      "path": "src/HotSearch/HotSearchCoordinator.cs",
+      "source_sha256": "44f8ff77443501a8b7695345e96bb0201557ac9d725f1c5ed9d69ed4448f4ef9",
+      "staged_sha256": "44f8ff77443501a8b7695345e96bb0201557ac9d725f1c5ed9d69ed4448f4ef9"
+    },
+    {
+      "path": "src/HotSearch/HotTranspositionTable.cs",
+      "source_sha256": "a1ca9635c4878bfe1fe40332039c63ec08d46ed2033c580207ce31bd2bd650bc",
+      "staged_sha256": "a1ca9635c4878bfe1fe40332039c63ec08d46ed2033c580207ce31bd2bd650bc"
+    },
+    {
+      "path": "src/Prediction/CombatRulesSnapshot.cs",
+      "source_sha256": "572da05f4681cbc965239916155983ae2b773427b1df7ba1205ed8909fe87c76",
+      "staged_sha256": "572da05f4681cbc965239916155983ae2b773427b1df7ba1205ed8909fe87c76"
+    },
+    {
+      "path": "src/Prediction/IncompatibleGameplayModException.cs",
+      "source_sha256": "615615656f4ae6ecf1de042f9eec0c651ca557f68590c49037e0b80762763e1d",
+      "staged_sha256": "615615656f4ae6ecf1de042f9eec0c651ca557f68590c49037e0b80762763e1d"
+    },
+    {
+      "path": "src/Prediction/IntentForecaster.cs",
+      "source_sha256": "5b3130f5d7790390d5410332eea668003343e3a85ca0c24d67871cd8c7bd223f",
+      "staged_sha256": "5b3130f5d7790390d5410332eea668003343e3a85ca0c24d67871cd8c7bd223f"
+    },
+    {
+      "path": "src/Prediction/RelicCounterCatalog.cs",
+      "source_sha256": "4b1ee382a41cbdc244ac113476acfdfdbb96c2909a212aefb64f840d2959effa",
+      "staged_sha256": "4b1ee382a41cbdc244ac113476acfdfdbb96c2909a212aefb64f840d2959effa"
+    },
+    {
+      "path": "src/Replay/AppendOnlyEventLog.cs",
+      "source_sha256": "7d8a7fb6e6d86bdda2bbd13a09e209e4974c151dc1f1adda545716f5ecdcb5c9",
+      "staged_sha256": "7d8a7fb6e6d86bdda2bbd13a09e209e4974c151dc1f1adda545716f5ecdcb5c9"
+    },
+    {
+      "path": "src/Replay/CheckpointArchive.cs",
+      "source_sha256": "e0bb0157b4a6545108c9f2cdc09656ecbdbd43e6e8d7a81b55a307c6c0fb4fa2",
+      "staged_sha256": "e0bb0157b4a6545108c9f2cdc09656ecbdbd43e6e8d7a81b55a307c6c0fb4fa2"
+    },
+    {
+      "path": "src/Runtime/AncillaryWork.cs",
+      "source_sha256": "67573556cf465c8734022dfd636d5efad5ebaa01b7034fe8a4866f87b4a37438",
+      "staged_sha256": "67573556cf465c8734022dfd636d5efad5ebaa01b7034fe8a4866f87b4a37438"
+    },
+    {
+      "path": "src/Runtime/BattleDamageTracker.cs",
+      "source_sha256": "9181d62ab7140d4d821fd7f4e76199cb926006261d5889c5c4b34b822cc3c70d",
+      "staged_sha256": "9181d62ab7140d4d821fd7f4e76199cb926006261d5889c5c4b34b822cc3c70d"
+    },
+    {
+      "path": "src/Runtime/ClientUpdateNotice.cs",
+      "source_sha256": "bafae2bf30d3b6b197fad4b6572a2886d7c3692c9e492ae1c327a421ed5f8da6",
+      "staged_sha256": "bafae2bf30d3b6b197fad4b6572a2886d7c3692c9e492ae1c327a421ed5f8da6"
+    },
+    {
+      "path": "src/Runtime/CombatBugReportDescription.cs",
+      "source_sha256": "bf68d5e9212e259dbe68f1a7f489830657121bfd4a5c09a1d3a1827c472b9c72",
+      "staged_sha256": "bf68d5e9212e259dbe68f1a7f489830657121bfd4a5c09a1d3a1827c472b9c72"
+    },
+    {
+      "path": "src/Runtime/CombatBugReportExporter.cs",
+      "source_sha256": "abc51e9bdccaf12f5def9d9f7d05c21472c1bba3c95e2a2c77f8b142e5ca300f",
+      "staged_sha256": "abc51e9bdccaf12f5def9d9f7d05c21472c1bba3c95e2a2c77f8b142e5ca300f"
+    },
+    {
+      "path": "src/Runtime/CombatBugReportMetadata.cs",
+      "source_sha256": "cdc77560479d9c2cb58f243719e9812da9cdb83e1665ff86caf7dc7a634a5a79",
+      "staged_sha256": "cdc77560479d9c2cb58f243719e9812da9cdb83e1665ff86caf7dc7a634a5a79"
+    },
+    {
+      "path": "src/Runtime/CombatBugReportUploader.cs",
+      "source_sha256": "7999cf5c80586105491521ee109389dd4658af304a6927bd4c2ffd7e946658f1",
+      "staged_sha256": "7999cf5c80586105491521ee109389dd4658af304a6927bd4c2ffd7e946658f1"
+    },
+    {
+      "path": "src/Runtime/CombatBugReportUploadPolicy.cs",
+      "source_sha256": "2f8f8af5bcc87080bfceb5cb334b918f2f47bb0e20c0aa45cda6c0c55b411a02",
+      "staged_sha256": "2f8f8af5bcc87080bfceb5cb334b918f2f47bb0e20c0aa45cda6c0c55b411a02"
+    },
+    {
+      "path": "src/Runtime/CombatDiagnosticJournal.cs",
+      "source_sha256": "f050ef007eae31a71f2c7938adc51bff66d0865117d56745adfbb47872a78619",
+      "staged_sha256": "f050ef007eae31a71f2c7938adc51bff66d0865117d56745adfbb47872a78619"
+    },
+    {
+      "path": "src/Runtime/CombatInstantModePatch.cs",
+      "source_sha256": "3d8d3c9c5d3122803984a6bdf86baee19f56c989ad6bcc2dbf0e12945f033daa",
+      "staged_sha256": "3d8d3c9c5d3122803984a6bdf86baee19f56c989ad6bcc2dbf0e12945f033daa"
+    },
+    {
+      "path": "src/Runtime/CombatReplayOutcome.cs",
+      "source_sha256": "86720da7ac458603d043d5784cb6a5950f6e8942e011019688ca5b7fe6f52ef1",
+      "staged_sha256": "86720da7ac458603d043d5784cb6a5950f6e8942e011019688ca5b7fe6f52ef1"
+    },
+    {
+      "path": "src/Runtime/CombatReplayRecording.cs",
+      "source_sha256": "fd4bebe7ff77a391c7ed2bd25b29efa8e9d0dc396e230a68f814628b078a9f49",
+      "staged_sha256": "fd4bebe7ff77a391c7ed2bd25b29efa8e9d0dc396e230a68f814628b078a9f49"
+    },
+    {
+      "path": "src/Runtime/CombatRootSnapshot.cs",
+      "source_sha256": "8a6775c7206900be4a8707ea8a4b4f4ed0d8344c4bb07c244089790da52adaa3",
+      "staged_sha256": "3647602f33f005b604a981fe644643814da89987be19021504c4e993a884afd2"
+    },
+    {
+      "path": "src/Runtime/CombatShowcaseNativeState.cs",
+      "source_sha256": "6ff743d1f1ca4aa88d653d6a22ebee330e1838ab5878dbce144edf0f3ae2ca4a",
+      "staged_sha256": "6ff743d1f1ca4aa88d653d6a22ebee330e1838ab5878dbce144edf0f3ae2ca4a"
+    },
+    {
+      "path": "src/Runtime/CombatShowcaseRuntime.cs",
+      "source_sha256": "8c0013e234aa2b83a03f4e77ef0293fbbab355d7c948ea8b023c37be734e90cf",
+      "staged_sha256": "8c0013e234aa2b83a03f4e77ef0293fbbab355d7c948ea8b023c37be734e90cf"
+    },
+    {
+      "path": "src/Runtime/CombatSolverLog.cs",
+      "source_sha256": "552dc55f7c8797ce828d2a3459f205101a8a11dec410179b49860137aa6228e3",
+      "staged_sha256": "552dc55f7c8797ce828d2a3459f205101a8a11dec410179b49860137aa6228e3"
+    },
+    {
+      "path": "src/Runtime/ContinuationStamp.cs",
+      "source_sha256": "0c17247d0c620ef09242144f996ce279e2ca0a0b56b55c37b59fb6179f5c6bb0",
+      "staged_sha256": "0c17247d0c620ef09242144f996ce279e2ca0a0b56b55c37b59fb6179f5c6bb0"
+    },
+    {
+      "path": "src/Runtime/DingyDaggerDisplayNames.cs",
+      "source_sha256": "48c58441346ba2106164ac9ab73ca62f220dd843db97cd7aad8198cdb3b29717",
+      "staged_sha256": "48c58441346ba2106164ac9ab73ca62f220dd843db97cd7aad8198cdb3b29717"
+    },
+    {
+      "path": "src/Runtime/Entry.cs",
+      "source_sha256": "dde3dcda7f094ea5c74f4acb5b9962319cb324e388c9b7110bcfe0c9588b7f65",
+      "staged_sha256": "863d8fca8b6243e9ec2a5a7050cb3592da6d19372746669110cbcf9dad3797b7"
+    },
+    {
+      "path": "src/Runtime/InCombatLiveStateCapturer.cs",
+      "source_sha256": "b6a7ceaad3c1f3228b808b8d20c2d51d3e5c1f15685ff97ec667806eae073fa3",
+      "staged_sha256": "b6a7ceaad3c1f3228b808b8d20c2d51d3e5c1f15685ff97ec667806eae073fa3"
+    },
+    {
+      "path": "src/Runtime/InCombatLiveStateCapturer.PrivateState.cs",
+      "source_sha256": "a2c3e0bf13333256925de0338dbc235f29d58bba4844ae1005d34e863155e7a2",
+      "staged_sha256": "a2c3e0bf13333256925de0338dbc235f29d58bba4844ae1005d34e863155e7a2"
+    },
+    {
+      "path": "src/Runtime/InCombatRustKernelBridge.cs",
+      "source_sha256": "e600932186c62006c2b21a2438acc0ce3247135a475a2fb5bb6e48b50b71c238",
+      "staged_sha256": "e600932186c62006c2b21a2438acc0ce3247135a475a2fb5bb6e48b50b71c238"
+    },
+    {
+      "path": "src/Runtime/InCombatRustKernelContracts.cs",
+      "source_sha256": "ef9b7c6cc1d8eeac07dfe339105255ab3f09340c13a641e3df1eda4fb7de2f25",
+      "staged_sha256": "ef9b7c6cc1d8eeac07dfe339105255ab3f09340c13a641e3df1eda4fb7de2f25"
+    },
+    {
+      "path": "src/Runtime/InCombatRustKernelEligibility.cs",
+      "source_sha256": "a1088b7affbd1dafe264ec145ecd29f2df106c32af09f7592c4888a4fe3e6541",
+      "staged_sha256": "a1088b7affbd1dafe264ec145ecd29f2df106c32af09f7592c4888a4fe3e6541"
+    },
+    {
+      "path": "src/Runtime/InCombatRustKernelPolicyMapper.cs",
+      "source_sha256": "eb2b3066064267781d3a78f1819f36a03a3c039d9bed7852d380d4c13d5535c4",
+      "staged_sha256": "eb2b3066064267781d3a78f1819f36a03a3c039d9bed7852d380d4c13d5535c4"
+    },
+    {
+      "path": "src/Runtime/InCombatRustKernelResultMaterializer.cs",
+      "source_sha256": "55e5cb7881687795db357c405b9b5eaafb0a6afda5b52dd116fd8f591cba592a",
+      "staged_sha256": "55e5cb7881687795db357c405b9b5eaafb0a6afda5b52dd116fd8f591cba592a"
+    },
+    {
+      "path": "src/Runtime/InCombatSolverBackendState.cs",
+      "source_sha256": "0d3cb04a3e37ef3c7b45d8037910d9372844b941695078d49305a8a2552bbf14",
+      "staged_sha256": "0d3cb04a3e37ef3c7b45d8037910d9372844b941695078d49305a8a2552bbf14"
+    },
+    {
+      "path": "src/Runtime/LiveCombatStamp.cs",
+      "source_sha256": "fc3aa0be9b4bb8660ba162052998fa9db5beb5e69ecc4c84dc6f9488ae5362fa",
+      "staged_sha256": "fc3aa0be9b4bb8660ba162052998fa9db5beb5e69ecc4c84dc6f9488ae5362fa"
+    },
+    {
+      "path": "src/Runtime/LiveEndTurnRiskEvaluator.cs",
+      "source_sha256": "1226577bf273edbac8f54e231139699a577fcfa115461aebeb4126891e8146cb",
+      "staged_sha256": "1226577bf273edbac8f54e231139699a577fcfa115461aebeb4126891e8146cb"
+    },
+    {
+      "path": "src/Runtime/LoadedModWarnings.cs",
+      "source_sha256": "472c3bee72c01e9b5f5481d3a5d0f3742c20db1dbadd3befed7e3a20bd6b14bf",
+      "staged_sha256": "472c3bee72c01e9b5f5481d3a5d0f3742c20db1dbadd3befed7e3a20bd6b14bf"
+    },
+    {
+      "path": "src/Runtime/NativeChoiceRuntime.cs",
+      "source_sha256": "916bb2d28dcbe59bbb25bba863f1e94d557d4096c97f1a9b246be46919b0e801",
+      "staged_sha256": "916bb2d28dcbe59bbb25bba863f1e94d557d4096c97f1a9b246be46919b0e801"
+    },
+    {
+      "path": "src/Runtime/OnlinePresence.cs",
+      "source_sha256": "48cc573748fa51e8dbf4423a5b7629c9a4010bcdb36917330b73b84b6ea9c6b8",
+      "staged_sha256": "48cc573748fa51e8dbf4423a5b7629c9a4010bcdb36917330b73b84b6ea9c6b8"
+    },
+    {
+      "path": "src/Runtime/PlayerTurnSetupPatches.cs",
+      "source_sha256": "37f65b9870ed353e7259d07f17f51fbcc382911e24a6dd9df5473027ebe587e8",
+      "staged_sha256": "37f65b9870ed353e7259d07f17f51fbcc382911e24a6dd9df5473027ebe587e8"
+    },
+    {
+      "path": "src/Runtime/RunStatistics.cs",
+      "source_sha256": "1f11b98301663097e1fc83dbca88ebd3f9a6cb150fe4d559de5bf8f7e3c46252",
+      "staged_sha256": "1f11b98301663097e1fc83dbca88ebd3f9a6cb150fe4d559de5bf8f7e3c46252"
+    },
+    {
+      "path": "src/Runtime/RunStatisticsStore.cs",
+      "source_sha256": "d100ca41b1ca7715f23e6c7a73c0c21b752a9190eee5f895edd2df346f54051a",
+      "staged_sha256": "d100ca41b1ca7715f23e6c7a73c0c21b752a9190eee5f895edd2df346f54051a"
+    },
+    {
+      "path": "src/Runtime/SearchCompletionNotifier.cs",
+      "source_sha256": "0a9bdd069890e7d65cefcdbda50a58f8a39b0dac4f83e55f2c2107a95a3f79cf",
+      "staged_sha256": "0a9bdd069890e7d65cefcdbda50a58f8a39b0dac4f83e55f2c2107a95a3f79cf"
+    },
+    {
+      "path": "src/Runtime/SolvedRouteCache.cs",
+      "source_sha256": "4e69595ea89493c43cc77a127c87843a9dc9a4b1a67b76999235563d39c3acb5",
+      "staged_sha256": "4e69595ea89493c43cc77a127c87843a9dc9a4b1a67b76999235563d39c3acb5"
+    },
+    {
+      "path": "src/Runtime/SolverController.cs",
+      "source_sha256": "8506cd77f163202b32eb4d5802b95038c643185a69bf1eab762ca98e7f26ea26",
+      "staged_sha256": "397414fa060b91418f8aa7ba13c22d4848d01a9dcb92f887f9285a6d3508cc62"
+    },
+    {
+      "path": "src/Runtime/SolverControllerSessions.cs",
+      "source_sha256": "cf2aa2995b9361c5e98c41ce1e4361b131738babfdf514aa470d973af1ca65bf",
+      "staged_sha256": "cf2aa2995b9361c5e98c41ce1e4361b131738babfdf514aa470d973af1ca65bf"
+    },
+    {
+      "path": "src/Runtime/SolverDiagnostics.cs",
+      "source_sha256": "a847257b665c708236a908e9008df93887b14b71264158bcbf8ab5edbcdf5ef1",
+      "staged_sha256": "a847257b665c708236a908e9008df93887b14b71264158bcbf8ab5edbcdf5ef1"
+    },
+    {
+      "path": "src/Runtime/SolverDispatcher.cs",
+      "source_sha256": "62542c3106d7ca5e0cb0fa25e071c7a0b84e0e70b42e7840861848ca66943115",
+      "staged_sha256": "62542c3106d7ca5e0cb0fa25e071c7a0b84e0e70b42e7840861848ca66943115"
+    },
+    {
+      "path": "src/Runtime/SolverDisplayNames.cs",
+      "source_sha256": "0167a0691dfae2f7191d8fb5c58a7006ad7f2cd42336cd26dcb581b158aee9fc",
+      "staged_sha256": "9847acdb7279b0d1dfd6bb3dc9df611c13f96622d87f6e5386256aeb24d75923"
+    },
+    {
+      "path": "src/Runtime/SolverProgress.cs",
+      "source_sha256": "3d6b44937672de74b46543ebeb91852d6159c97e41430cf4920a545b46156782",
+      "staged_sha256": "3d6b44937672de74b46543ebeb91852d6159c97e41430cf4920a545b46156782"
+    },
+    {
+      "path": "src/Runtime/SolverSettings.cs",
+      "source_sha256": "5617cfa12f4513d3e8717f388db4374a95c79354a8ba40c12fefdf3f8313b4cd",
+      "staged_sha256": "5617cfa12f4513d3e8717f388db4374a95c79354a8ba40c12fefdf3f8313b4cd"
+    },
+    {
+      "path": "src/Runtime/SolverWarmup.cs",
+      "source_sha256": "2caf084176afb74952dc70c078a06801afdebc4a9227231d710be49f054b91b3",
+      "staged_sha256": "2caf084176afb74952dc70c078a06801afdebc4a9227231d710be49f054b91b3"
+    },
+    {
+      "path": "src/Search/ActEndingBossPolicy.cs",
+      "source_sha256": "060f32c94d6c7b0a44d9e393c4c24dc70ef233cb2bd3685045441219b02dd459",
+      "staged_sha256": "060f32c94d6c7b0a44d9e393c4c24dc70ef233cb2bd3685045441219b02dd459"
+    },
+    {
+      "path": "src/Search/CombatPlan.cs",
+      "source_sha256": "1277ad33467fe3bb9b59d0f4b2f93026ce8c9363a26f1342d11a14f533a836cd",
+      "staged_sha256": "1277ad33467fe3bb9b59d0f4b2f93026ce8c9363a26f1342d11a14f533a836cd"
+    },
+    {
+      "path": "src/Search/GrowthOpportunityPolicy.cs",
+      "source_sha256": "a8de9079fb094dc2f9703ba642ead3f478fec26979b68cb34ba68034055f5b93",
+      "staged_sha256": "44d6b465d783b0c1065539a1b088cd5fe97f73f301ac19a6cca4168cb3828790"
+    },
+    {
+      "path": "src/Search/GrowthPolicy.cs",
+      "source_sha256": "7197fba0ed5ec43c6ce0b112538b67c090e65f2b052130fc238aae366dfb8978",
+      "staged_sha256": "5598fed2491a2ae50f5926239b4afcf094ddf5cdf06ac3f9dc53c16a0f2c7b19"
+    },
+    {
+      "path": "src/Search/GrowthSourceMirrors.cs",
+      "source_sha256": "b76def0e244370f0fcdfd98c8a7e8b60791af4220d5103042182723addf245ad",
+      "staged_sha256": "b76def0e244370f0fcdfd98c8a7e8b60791af4220d5103042182723addf245ad"
+    },
+    {
+      "path": "src/Search/PotionRewardOutlook.cs",
+      "source_sha256": "ef546de99d99b4f34498ae961066942b6af56486e3ae9308c5830f5ce0a6e23f",
+      "staged_sha256": "ef546de99d99b4f34498ae961066942b6af56486e3ae9308c5830f5ce0a6e23f"
+    },
+    {
+      "path": "src/Search/PotionStrategySnapshot.cs",
+      "source_sha256": "6c0121c972a3f9b09024b31894350e06a630bc1057833ad6889961f25eb1503c",
+      "staged_sha256": "6c0121c972a3f9b09024b31894350e06a630bc1057833ad6889961f25eb1503c"
+    },
+    {
+      "path": "src/Search/PotionUsePolicy.cs",
+      "source_sha256": "afb722381aff8ab399e3bda9157e3cc1958d074324edd3703602b6b4bd9b6868",
+      "staged_sha256": "afb722381aff8ab399e3bda9157e3cc1958d074324edd3703602b6b4bd9b6868"
+    },
+    {
+      "path": "src/Search/PotionValuationRegistry.cs",
+      "source_sha256": "128f3e40ca9bf93ced465b449d412d57eb61d0df15d858002c50c5cebe0b58bc",
+      "staged_sha256": "128f3e40ca9bf93ced465b449d412d57eb61d0df15d858002c50c5cebe0b58bc"
+    },
+    {
+      "path": "src/Search/RelicCounterPolicy.cs",
+      "source_sha256": "a1aa487e89f2dcbfe6540efcc8ca5e4ca99c8729842b6e3cad8de3b58af60b7c",
+      "staged_sha256": "a1aa487e89f2dcbfe6540efcc8ca5e4ca99c8729842b6e3cad8de3b58af60b7c"
+    },
+    {
+      "path": "src/Search/SearchDiagnosticsSink.cs",
+      "source_sha256": "14108280d2e4ec938fbca8d8eb1ed4a4c623aa99dfd1afe5f007df5f2f7ebb77",
+      "staged_sha256": "14108280d2e4ec938fbca8d8eb1ed4a4c623aa99dfd1afe5f007df5f2f7ebb77"
+    },
+    {
+      "path": "src/Search/SearchPolicySnapshot.cs",
+      "source_sha256": "a236c219fbd3167ed3a3892ef5410c01ae3398176e74035dade0838cf1275c79",
+      "staged_sha256": "a236c219fbd3167ed3a3892ef5410c01ae3398176e74035dade0838cf1275c79"
+    },
+    {
+      "path": "src/Search/SearchTransitionException.cs",
+      "source_sha256": "59679080c855dab5d782d89a476db20b86a74a4f961697c2aa651a66fda73c56",
+      "staged_sha256": "59679080c855dab5d782d89a476db20b86a74a4f961697c2aa651a66fda73c56"
+    },
+    {
+      "path": "src/Search/SolverSearchProfile.cs",
+      "source_sha256": "28b37dc6e6939027b2daefd3475a77fdbea0c739919a88edf303446b31e5969a",
+      "staged_sha256": "28b37dc6e6939027b2daefd3475a77fdbea0c739919a88edf303446b31e5969a"
+    },
+    {
+      "path": "src/Search/SolverWeights.cs",
+      "source_sha256": "3b164d133a6d04c387940240e3643839af5f1e167334b76f99131b085889e21c",
+      "staged_sha256": "3b164d133a6d04c387940240e3643839af5f1e167334b76f99131b085889e21c"
+    },
+    {
+      "path": "src/Search/StateFingerprint.cs",
+      "source_sha256": "87911495005e7c3fbf7d76564141676187a984c5673ebae872e5cf10a8577c9c",
+      "staged_sha256": "87911495005e7c3fbf7d76564141676187a984c5673ebae872e5cf10a8577c9c"
+    },
+    {
+      "path": "src/Search/TheftEncounterStrategy.cs",
+      "source_sha256": "89a46e8c1dfa9882d98c3baaff9fbc7e4698f8233b1cb592cd00aa69ff4a2ae2",
+      "staged_sha256": "89a46e8c1dfa9882d98c3baaff9fbc7e4698f8233b1cb592cd00aa69ff4a2ae2"
+    },
+    {
+      "path": "src/Testing/Contracts/Combat/UnattendedTestRunner.BugReportUpload.cs",
+      "source_sha256": "eee9cd777fdedbb124bd8ffa0c3112775e7debd8a049eed6e47d4c9d7fa3bd34",
+      "staged_sha256": "eee9cd777fdedbb124bd8ffa0c3112775e7debd8a049eed6e47d4c9d7fa3bd34"
+    },
+    {
+      "path": "src/Testing/Contracts/Combat/UnattendedTestRunner.GeneratedScenarioChecks.cs",
+      "source_sha256": "cf7755eeffe70997c97ce33c9d6f3145ce542c6bdad218597216a0228481c957",
+      "staged_sha256": "cf7755eeffe70997c97ce33c9d6f3145ce542c6bdad218597216a0228481c957"
+    },
+    {
+      "path": "src/Testing/Contracts/Runtime/RunStatistics.WorkerFailureChecks.cs",
+      "source_sha256": "eace89f906e52e254036da42cda1b8777a4f66e77e332df64c98ddf9c76643cb",
+      "staged_sha256": "eace89f906e52e254036da42cda1b8777a4f66e77e332df64c98ddf9c76643cb"
+    },
+    {
+      "path": "src/Testing/Contracts/Runtime/UnattendedTestRunner.CombatRootSnapshot.cs",
+      "source_sha256": "b08333cfd7152d5d1981c26908339361fa76214d3d1c7f072be20d0c49dac576",
+      "staged_sha256": "b08333cfd7152d5d1981c26908339361fa76214d3d1c7f072be20d0c49dac576"
+    },
+    {
+      "path": "src/Testing/Contracts/Runtime/UnattendedTestRunner.InCombatRustKernelContract.cs",
+      "source_sha256": "cae0b297dc9ba61e67252f926f41720c94039c211e0201c12038688f0e6061d4",
+      "staged_sha256": "cae0b297dc9ba61e67252f926f41720c94039c211e0201c12038688f0e6061d4"
+    },
+    {
+      "path": "src/Testing/Contracts/Runtime/UnattendedTestRunner.NativeChoiceSurfaces.cs",
+      "source_sha256": "9dfc71ea3fdc730e61bcf6addb29342f41c04106e8847deaa8096611f7bb3ce5",
+      "staged_sha256": "9dfc71ea3fdc730e61bcf6addb29342f41c04106e8847deaa8096611f7bb3ce5"
+    },
+    {
+      "path": "src/Testing/Contracts/Runtime/UnattendedTestRunner.ProcessDiagnostics.cs",
+      "source_sha256": "d1a1861c13368aed93deb4751876b1509adf894f5f0104ceb2a813b38eadf762",
+      "staged_sha256": "d1a1861c13368aed93deb4751876b1509adf894f5f0104ceb2a813b38eadf762"
+    },
+    {
+      "path": "src/Testing/Contracts/UI/UnattendedTestRunner.DisplayNameSummon.cs",
+      "source_sha256": "a8a52b3a2b5499d9dae946a0c083d52cf342b80ee441c937b41afb7374bf442d",
+      "staged_sha256": "a8a52b3a2b5499d9dae946a0c083d52cf342b80ee441c937b41afb7374bf442d"
+    },
+    {
+      "path": "src/Testing/Contracts/UI/UnattendedTestRunner.RouteRowReuse.cs",
+      "source_sha256": "7e77adb504d5684163785c02241cd973429db78d026b98f27eea6bc2d1b23bb5",
+      "staged_sha256": "7e77adb504d5684163785c02241cd973429db78d026b98f27eea6bc2d1b23bb5"
+    },
+    {
+      "path": "src/Testing/Host/DevelopmentMonitorPublisher.cs",
+      "source_sha256": "82a681a391b844710026097043e4a2184bbd7f4652c7c5b45fba6ee257605c23",
+      "staged_sha256": "82a681a391b844710026097043e4a2184bbd7f4652c7c5b45fba6ee257605c23"
+    },
+    {
+      "path": "src/Testing/Host/GeneratedCombatScenario.cs",
+      "source_sha256": "9acbe7a2a5d6fc8074fd1831cb81bd17437c9d109a08114357b4e85f27172d16",
+      "staged_sha256": "9acbe7a2a5d6fc8074fd1831cb81bd17437c9d109a08114357b4e85f27172d16"
+    },
+    {
+      "path": "src/Testing/Host/GeneratedScenarioCardSelector.cs",
+      "source_sha256": "9136323e981a84ca79cab9582a34c65edf97090e19b4b22d25c15163cb88ca9d",
+      "staged_sha256": "9136323e981a84ca79cab9582a34c65edf97090e19b4b22d25c15163cb88ca9d"
+    },
+    {
+      "path": "src/Testing/Host/PlannedCardSelector.cs",
+      "source_sha256": "6616be8118c56d7c9c4fda43ff63f089fb655e07a4f419f715b369e2df2e3db6",
+      "staged_sha256": "6616be8118c56d7c9c4fda43ff63f089fb655e07a4f419f715b369e2df2e3db6"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedAsyncActivityTracker.cs",
+      "source_sha256": "13c6755e4f836a04161ae4d56d46d3e3dc7ee0558a07652c98eeb08fbcf9a8b8",
+      "staged_sha256": "13c6755e4f836a04161ae4d56d46d3e3dc7ee0558a07652c98eeb08fbcf9a8b8"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedCardSelector.cs",
+      "source_sha256": "128213a77a96205733595ec297e7cadc83f9dc997514519f958d0c4c3f96f6b5",
+      "staged_sha256": "128213a77a96205733595ec297e7cadc83f9dc997514519f958d0c4c3f96f6b5"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedHeadlessFtuePatch.cs",
+      "source_sha256": "8453b3164f42b8abe2de9884344eb0ad748fd209aa1c0711e564c3d6642dcb98",
+      "staged_sha256": "8453b3164f42b8abe2de9884344eb0ad748fd209aa1c0711e564c3d6642dcb98"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestIsolationPatch.cs",
+      "source_sha256": "87f2838a47efe536e0c3618f95eaca064590dd4dd1f42f4e64e28f7c12b5b418",
+      "staged_sha256": "87f2838a47efe536e0c3618f95eaca064590dd4dd1f42f4e64e28f7c12b5b418"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestProtocol.cs",
+      "source_sha256": "c2a04d0f5949f65b13541ee92aa07eba40080f1b4428471d99b9ca2abdfbc410",
+      "staged_sha256": "c2a04d0f5949f65b13541ee92aa07eba40080f1b4428471d99b9ca2abdfbc410"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.Assertions.cs",
+      "source_sha256": "114ee238b789dae7f60c036aa5d90551dc18c1a7e7aa16aa73460fc4820a2afc",
+      "staged_sha256": "114ee238b789dae7f60c036aa5d90551dc18c1a7e7aa16aa73460fc4820a2afc"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.cs",
+      "source_sha256": "f57fbb18e18014ea834eaca1847183d44e162258481448d2d73647e90f3d2d5c",
+      "staged_sha256": "f57fbb18e18014ea834eaca1847183d44e162258481448d2d73647e90f3d2d5c"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.Executor.cs",
+      "source_sha256": "5cc21a09dd79b13ac40bd448997a081e2bdf84361314145decf9575fef70ee4b",
+      "staged_sha256": "5cc21a09dd79b13ac40bd448997a081e2bdf84361314145decf9575fef70ee4b"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.GeneratedScenario.cs",
+      "source_sha256": "5d4b890a93d945b93c7c9f06c150c3744689d9cc884efa9d63fbf7d0777ce2d3",
+      "staged_sha256": "5d4b890a93d945b93c7c9f06c150c3744689d9cc884efa9d63fbf7d0777ce2d3"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.Offline.cs",
+      "source_sha256": "b818529bc58da76678a13e69dd2ce3a4f2656bc1577b1f35628f4fc3f9c92c3a",
+      "staged_sha256": "b818529bc58da76678a13e69dd2ce3a4f2656bc1577b1f35628f4fc3f9c92c3a"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.ProtocolHost.cs",
+      "source_sha256": "a8aace18278b3d0bddddcdb202a74d57f70b6dd6177b1d29b134e6bf6eacd409",
+      "staged_sha256": "a8aace18278b3d0bddddcdb202a74d57f70b6dd6177b1d29b134e6bf6eacd409"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.ScenarioBuilder.cs",
+      "source_sha256": "25d45cde6cf1ffe602619c43cf1d9417beec438f36259480cc4b6c5d1d1b60e2",
+      "staged_sha256": "25d45cde6cf1ffe602619c43cf1d9417beec438f36259480cc4b6c5d1d1b60e2"
+    },
+    {
+      "path": "src/Testing/Host/UnattendedTestRunner.Writer.cs",
+      "source_sha256": "6b8e583befb84d54e9ec59c142c80ceb24cc3e0d05574695ddff7324f642c6ba",
+      "staged_sha256": "6b8e583befb84d54e9ec59c142c80ceb24cc3e0d05574695ddff7324f642c6ba"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedCombatStartReplay.cs",
+      "source_sha256": "9e540395a5a73d9307bfd627910b262b13e1c78be517cfcaf6837ea36fc982f7",
+      "staged_sha256": "9e540395a5a73d9307bfd627910b262b13e1c78be517cfcaf6837ea36fc982f7"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.CheckpointArchive.cs",
+      "source_sha256": "9965b03d4602e5e7178e32b901d3d8194dcf53e75dafe588c0c43b6a3d95bf6b",
+      "staged_sha256": "9965b03d4602e5e7178e32b901d3d8194dcf53e75dafe588c0c43b6a3d95bf6b"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.LegacyCostReplay.cs",
+      "source_sha256": "4f63eee60bebddd430c0d72d6622f312afb812bffbb8a747b432f97c248a3cd8",
+      "staged_sha256": "4f63eee60bebddd430c0d72d6622f312afb812bffbb8a747b432f97c248a3cd8"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.NativeHandChoiceReplay.cs",
+      "source_sha256": "5d8a37206d77ea1bcde9551db7033e178a38e1a11dfb7f08c275877d4f050b0f",
+      "staged_sha256": "5d8a37206d77ea1bcde9551db7033e178a38e1a11dfb7f08c275877d4f050b0f"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.NativeReplay.cs",
+      "source_sha256": "bfa7e9ecefd9b702e8abc71826601f89518552a29a5278acdab9a275e4ce43ea",
+      "staged_sha256": "bfa7e9ecefd9b702e8abc71826601f89518552a29a5278acdab9a275e4ce43ea"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.ReplayAssertions.cs",
+      "source_sha256": "54c6e968f629707c3a68da54b7d1725c34dc47e134e11f2a4ae936fa46466724",
+      "staged_sha256": "54c6e968f629707c3a68da54b7d1725c34dc47e134e11f2a4ae936fa46466724"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.ReplayBoundary.cs",
+      "source_sha256": "083930bb994396d6d83a5e199eb3ca8285bbb547298d0212cf0c723651408645",
+      "staged_sha256": "083930bb994396d6d83a5e199eb3ca8285bbb547298d0212cf0c723651408645"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.ReplayRules.cs",
+      "source_sha256": "ad14162277d367f61626e817e73f3e03f043abc1fe228616814c1714eb26ca40",
+      "staged_sha256": "ad14162277d367f61626e817e73f3e03f043abc1fe228616814c1714eb26ca40"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.ReplayState.cs",
+      "source_sha256": "a844ab5000111e333b9c886d3da82923e024f5b943bbc4eefaa6ae7936dd68e5",
+      "staged_sha256": "a844ab5000111e333b9c886d3da82923e024f5b943bbc4eefaa6ae7936dd68e5"
+    },
+    {
+      "path": "src/Testing/Replay/UnattendedTestRunner.ShowcaseRoute.cs",
+      "source_sha256": "9771214d5d774e8da52137c0a672d5e8ca1cbeaa339ed0edf342750a973001d5",
+      "staged_sha256": "9771214d5d774e8da52137c0a672d5e8ca1cbeaa339ed0edf342750a973001d5"
+    },
+    {
+      "path": "src/Testing/Support/NativeTestCardSelectors.cs",
+      "source_sha256": "24f562ce1e4d5e3c1082414cd200bdc25051ff1ab4adeb4720e5a8998922e2df",
+      "staged_sha256": "24f562ce1e4d5e3c1082414cd200bdc25051ff1ab4adeb4720e5a8998922e2df"
+    },
+    {
+      "path": "src/Testing/Support/UnattendedTestRunner.Fixtures.cs",
+      "source_sha256": "d1fc56576df56784e7507a45cdf150fcdd58612e4978b7550af43ee736ac1add",
+      "staged_sha256": "d1fc56576df56784e7507a45cdf150fcdd58612e4978b7550af43ee736ac1add"
+    },
+    {
+      "path": "src/Testing/Support/UnattendedTestRunner.NativeCardPlay.cs",
+      "source_sha256": "1efa557e6adb949cb303d3a30bbc2dea06159fc28cea441d887f39c8dfe9efb9",
+      "staged_sha256": "1efa557e6adb949cb303d3a30bbc2dea06159fc28cea441d887f39c8dfe9efb9"
+    },
+    {
+      "path": "src/UI/BugReportUploadDialog.cs",
+      "source_sha256": "1be2a088464030b76f6d212e831755c824731c3932d3f50a98895f1fc153361d",
+      "staged_sha256": "1be2a088464030b76f6d212e831755c824731c3932d3f50a98895f1fc153361d"
+    },
+    {
+      "path": "src/UI/SolverActionBar.cs",
+      "source_sha256": "71626a28cab4b434b1b6f8dbea200cf76fcb2721d21696c1af30fc7f424e8e27",
+      "staged_sha256": "71626a28cab4b434b1b6f8dbea200cf76fcb2721d21696c1af30fc7f424e8e27"
+    },
+    {
+      "path": "src/UI/SolverActionPill.cs",
+      "source_sha256": "af9625bc5b334652f84136d6ec9819460246fd3800304c641843dd38a5c88b9e",
+      "staged_sha256": "af9625bc5b334652f84136d6ec9819460246fd3800304c641843dd38a5c88b9e"
+    },
+    {
+      "path": "src/UI/SolverActionRun.cs",
+      "source_sha256": "3b9eac982507098e7253dae443235fd4a9a2ff0f5c47fef103014af0d37926d9",
+      "staged_sha256": "3b9eac982507098e7253dae443235fd4a9a2ff0f5c47fef103014af0d37926d9"
+    },
+    {
+      "path": "src/UI/SolverActionTextIdentity.cs",
+      "source_sha256": "1c3f349fa236e2049e8a90a1d79174db9a37f74fae843ad41f54dbf0ddda0249",
+      "staged_sha256": "1c3f349fa236e2049e8a90a1d79174db9a37f74fae843ad41f54dbf0ddda0249"
+    },
+    {
+      "path": "src/UI/SolverGrowthStrategyPanel.cs",
+      "source_sha256": "37129f99f640b3cd6004a1da23c3c2bcc1b27c08d723dcea276a9ac95b37a428",
+      "staged_sha256": "37129f99f640b3cd6004a1da23c3c2bcc1b27c08d723dcea276a9ac95b37a428"
+    },
+    {
+      "path": "src/UI/SolverHudButton.cs",
+      "source_sha256": "c29bcbdff88f09f6d44411512284bb06fc61085028802d66cddd1c74c1867eea",
+      "staged_sha256": "c29bcbdff88f09f6d44411512284bb06fc61085028802d66cddd1c74c1867eea"
+    },
+    {
+      "path": "src/UI/SolverLocaleRefresh.cs",
+      "source_sha256": "71527020cf2f78dc28e9d8252bd050a0d65f911eb949f91e81a6156b0bf4c367",
+      "staged_sha256": "71527020cf2f78dc28e9d8252bd050a0d65f911eb949f91e81a6156b0bf4c367"
+    },
+    {
+      "path": "src/UI/SolverLoopGroup.cs",
+      "source_sha256": "5650f024e5403f9f91be4358919399e8eaac8b16e2e492fc705d8992de31d6e9",
+      "staged_sha256": "5650f024e5403f9f91be4358919399e8eaac8b16e2e492fc705d8992de31d6e9"
+    },
+    {
+      "path": "src/UI/SolverOverlay.cs",
+      "source_sha256": "d9a2e86a10db550d81a10913ff8c516be86c3a286f99e07951bd019292a1a1a9",
+      "staged_sha256": "d9a2e86a10db550d81a10913ff8c516be86c3a286f99e07951bd019292a1a1a9"
+    },
+    {
+      "path": "src/UI/SolverOverlayInputBridge.cs",
+      "source_sha256": "c2b363dbf6ef9039d9c6dcd380122feed9e57ea49abe3d07883911d30b75886d",
+      "staged_sha256": "c2b363dbf6ef9039d9c6dcd380122feed9e57ea49abe3d07883911d30b75886d"
+    },
+    {
+      "path": "src/UI/SolverOverlayMotionDriver.cs",
+      "source_sha256": "74a926e46a5c768ef07957af24ae4e64967c74363afd03b0df2e56b53308885b",
+      "staged_sha256": "74a926e46a5c768ef07957af24ae4e64967c74363afd03b0df2e56b53308885b"
+    },
+    {
+      "path": "src/UI/SolverOverlaySnapshot.cs",
+      "source_sha256": "a7bd15514e0da860da8d60f9350db8f6475d469745085e49a3e9cc1577bb7e6a",
+      "staged_sha256": "a7bd15514e0da860da8d60f9350db8f6475d469745085e49a3e9cc1577bb7e6a"
+    },
+    {
+      "path": "src/UI/SolverPotionStrategyPanel.cs",
+      "source_sha256": "0c81077f184fbe3c297b2b6debb22bcedb524c75ac7677565f999c5d45ec0a76",
+      "staged_sha256": "0c81077f184fbe3c297b2b6debb22bcedb524c75ac7677565f999c5d45ec0a76"
+    },
+    {
+      "path": "src/UI/SolverRelicEffectText.cs",
+      "source_sha256": "c2686fa38591d5365ae6ca6d86cde1d67957a55836011ae2bc0e5c3a218d7eab",
+      "staged_sha256": "c2686fa38591d5365ae6ca6d86cde1d67957a55836011ae2bc0e5c3a218d7eab"
+    },
+    {
+      "path": "src/UI/SolverRelicStrategyPanel.cs",
+      "source_sha256": "4421482934f82090290f8ce8fde0a804ea890492034a66264d3c0990f3e58303",
+      "staged_sha256": "4421482934f82090290f8ce8fde0a804ea890492034a66264d3c0990f3e58303"
+    },
+    {
+      "path": "src/UI/SolverRouteActionFlow.cs",
+      "source_sha256": "5811a46ec8704820472116a7676be3c1924164a4eb0478f648385564944c0d94",
+      "staged_sha256": "5811a46ec8704820472116a7676be3c1924164a4eb0478f648385564944c0d94"
+    },
+    {
+      "path": "src/UI/SolverRouteRow.cs",
+      "source_sha256": "644caacb5899c850df33134d175c7d9179f3fe7df53537b82f7aee2ef2057de0",
+      "staged_sha256": "644caacb5899c850df33134d175c7d9179f3fe7df53537b82f7aee2ef2057de0"
+    },
+    {
+      "path": "src/UI/SolverSettingsPanel.BugReports.cs",
+      "source_sha256": "4b79b9a99df81211b83cc3ab46c90c10f28508017b272ef7de42295a9d96437f",
+      "staged_sha256": "4b79b9a99df81211b83cc3ab46c90c10f28508017b272ef7de42295a9d96437f"
+    },
+    {
+      "path": "src/UI/SolverSettingsPanel.Controls.cs",
+      "source_sha256": "de090258a95718365e5a6653ee5ee69a3ddf595525167fefbd4cab45907c5ca2",
+      "staged_sha256": "de090258a95718365e5a6653ee5ee69a3ddf595525167fefbd4cab45907c5ca2"
+    },
+    {
+      "path": "src/UI/SolverSettingsPanel.cs",
+      "source_sha256": "c4d6e8ad43891cdb7c9df81dc048bfcfc3576312bf49e6b8b4a2e1b050e99cde",
+      "staged_sha256": "c4d6e8ad43891cdb7c9df81dc048bfcfc3576312bf49e6b8b4a2e1b050e99cde"
+    },
+    {
+      "path": "src/UI/SolverSettingsPanel.General.cs",
+      "source_sha256": "ece1b42f30321d1b6ad3096900bae1cc2568519201310dee834a4ab71b585eca",
+      "staged_sha256": "ece1b42f30321d1b6ad3096900bae1cc2568519201310dee834a4ab71b585eca"
+    },
+    {
+      "path": "src/UI/SolverSettingsPanel.Performance.cs",
+      "source_sha256": "d2f158bd8f01958920120c60cc661a2ade401d02767530927c352c0059d74286",
+      "staged_sha256": "d2f158bd8f01958920120c60cc661a2ade401d02767530927c352c0059d74286"
+    },
+    {
+      "path": "src/UI/SolverStrategyOutcomeText.cs",
+      "source_sha256": "2aac6bf39f55ec41c96f2b003601da2e199f43e0efb663e83a02275ee4fe3105",
+      "staged_sha256": "2aac6bf39f55ec41c96f2b003601da2e199f43e0efb663e83a02275ee4fe3105"
+    },
+    {
+      "path": "src/UI/SolverText.cs",
+      "source_sha256": "7c69085a84050d314eee4a2e50713d7f6a8328fb51ed69853042a5386954545a",
+      "staged_sha256": "7c69085a84050d314eee4a2e50713d7f6a8328fb51ed69853042a5386954545a"
+    },
+    {
+      "path": "src/UI/SolverUiMotion.cs",
+      "source_sha256": "a9752efc5492c13a472ba938196b0827573e7fddb975a2ec7e176342617c149c",
+      "staged_sha256": "a9752efc5492c13a472ba938196b0827573e7fddb975a2ec7e176342617c149c"
+    },
+    {
+      "path": "src/UI/SolverUiTokens.cs",
+      "source_sha256": "0461c5f1c728f42f3179928bbb38d12c0097870a702be827fc4b816f38f27232",
+      "staged_sha256": "0461c5f1c728f42f3179928bbb38d12c0097870a702be827fc4b816f38f27232"
+    },
+    {
+      "path": "src/UI/English.json",
+      "source_sha256": "88c5bf847f80b2db16d3940d1e1e6f004e6256e87c75d7fd6406e9b15e14b387",
+      "staged_sha256": "88c5bf847f80b2db16d3940d1e1e6f004e6256e87c75d7fd6406e9b15e14b387"
+    }
+  ]
+}

@@ -7,6 +7,13 @@
   </PropertyGroup>
   <Import Project="KernelDependencies.props" />
   <ItemGroup>
+    <!-- v1.0.6 migration stage 3: the full upstream engine+search as a separate
+         library. Sources are pinned by scripts/import-combatsolver-106-full.py;
+         its Entry initializer is stripped so it cannot install the standalone
+         CombatSolver mod's patches. Not wired into decisions yet. -->
+    <ProjectReference Include="../CoopBots.CombatSolver106/CoopBots.CombatSolver106.csproj" Private="true" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="all" />
     <Publicize Include="sts2" IncludeVirtualMembers="false" IncludeCompilerGeneratedMembers="false" />
     <Reference Include="sts2" HintPath="$(STS2DataDir)/sts2.dll" Private="false" />
@@ -17,7 +24,7 @@
     <Reference Include="STS2-RitsuLib" HintPath="$(RitsuLibDir)/STS2-RitsuLib.dll" Private="false" />
     <Reference Include="STS2-RitsuLib.Runtime" HintPath="$(RitsuLibDir)/STS2-RitsuLib.Runtime.dll" Private="false" />
     <Reference Include="STS2-RitsuLib.Shared" HintPath="$(RitsuLibSharedDir)/STS2-RitsuLib.Shared.dll" Private="false" />
-    <Compile Include="Vendor/**/*.cs" /><Compile Include="*.cs" />
+    <Compile Include="Vendor/**/*.cs" /><Compile Include="Vendor106/**/*.cs" /><Compile Include="*.cs" />
 
     <None Include="../../THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

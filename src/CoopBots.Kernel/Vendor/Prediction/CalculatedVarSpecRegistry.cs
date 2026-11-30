@@ -30,6 +30,8 @@ internal static class CalculatedVarSpecRegistry
         typeof(Flechettes), typeof(Rend), typeof(GoldAxe), typeof(FlakCannon), typeof(LunarBlast), typeof(Murder),
         typeof(CompileDriver), typeof(Finisher), typeof(Bully), typeof(BeatIntoShape), typeof(DeathMarch),
         typeof(DemonicShield), typeof(Barrage), typeof(CrescentSpear), typeof(BodySlam), typeof(AshenStrike),
+        typeof(Anguish), typeof(HarmonicShield), typeof(RhythmStrike), typeof(MyShinies),
+        typeof(TheTower), typeof(WahSymphony),
     ];
 
     public static IReadOnlyDictionary<Type, string> EvidenceByType { get; }
@@ -139,6 +141,12 @@ internal static class CalculatedVarSpecRegistry
             CrescentSpear => playerState.AllCards.Count(candidate =>
                 candidate.Preview.CanonicalStarCost >= 0 || candidate.Preview.HasStarCostX),
             AshenStrike => playerState.ExhaustPile.Cards.Count,
+            Anguish => CountGeneratedSadness(simulator, model.Owner),
+            HarmonicShield or RhythmStrike => MelodiesThisTurn(simulator, model.Owner),
+            MyShinies => (decimal)model.Owner.Gold / model.DynamicVars.Gold.BaseValue,
+            TheTower => model.Owner.RunState.TotalFloor,
+            WahSymphony => playerState.AllCards.Count(candidate =>
+                candidate.Preview.Tags.Contains(CardTag.Cho) || candidate.Preview.Tags.Contains(CardTag.Ki)),
             _ => 0m,
         };
         return model is PreciseCut or Stack or Squeeze or Mirage or Rattle or MindBlast or GangUp
@@ -147,7 +155,28 @@ internal static class CalculatedVarSpecRegistry
             or TearAsunder or ExpectAFight or HelixDrill or PullFromBelow or Normality
             or Synchronize or Protector or NoEscape or Flechettes or Rend or GoldAxe or FlakCannon
             or LunarBlast or Murder or CompileDriver or Finisher or Bully or BeatIntoShape
-            or DeathMarch or DemonicShield or Barrage or CrescentSpear or BodySlam or AshenStrike;
+            or DeathMarch or DemonicShield or Barrage or CrescentSpear or BodySlam or AshenStrike
+            or Anguish or HarmonicShield or RhythmStrike or MyShinies or TheTower or WahSymphony;
+    }
+
+    private static int CountGeneratedSadness(CombatPredictionSimulator simulator, Player player)
+        => CombatManager.Instance.History.Entries.OfType<CardGeneratedEntry>()
+               .Count(entry => entry.Creator == player && entry.Card is Sadness)
+           + simulator.History.OfType<CombatPredictionCardGeneratedEntry>()
+               .Count(entry => entry.Creator == player && entry.Card.Original is Sadness);
+
+    private static int MelodiesThisTurn(CombatPredictionSimulator simulator, Player player)
+    {
+        return (Played(CardTag.Wah) ? 1 : 0) + (Played(CardTag.Cho) ? 1 : 0) + (Played(CardTag.Ki) ? 1 : 0);
+
+        bool Played(CardTag tag)
+            => CombatManager.Instance.History.CardPlaysStarted.Any(entry =>
+                   entry.HappenedThisTurn(player.Creature.CombatState)
+                   && entry.CardPlay.Player == player
+                   && entry.CardPlay.Card.Tags.Contains(tag))
+               || simulator.History.OfType<CombatPredictionCardPlayStartedEntry>().Any(entry =>
+                   entry.CardPlay.Player == player
+                   && entry.CardPlay.Card.Tags.Contains(tag));
     }
 
     private static int CountGeneratedCards(CombatPredictionSimulator simulator, Player player)

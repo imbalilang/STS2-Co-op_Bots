@@ -1,4 +1,4 @@
-﻿using CoopBots;
+using CoopBots;
 using CoopBots.Kernel;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -25,10 +25,11 @@ using MegaCrit.Sts2.Core.Unlocks;
 internal static class KernelRolloutScenarios
 {
     private static readonly RolloutPolicyKind[] AllPolicies =
-        [RolloutPolicyKind.Kill, RolloutPolicyKind.Defend, RolloutPolicyKind.Growth];
+        [RolloutPolicyKind.Tactical, RolloutPolicyKind.Kill, RolloutPolicyKind.Defend, RolloutPolicyKind.Growth];
 
     internal static void Run()
     {
+        StrengthRegressions();
         TournamentDecisionReadsTheCurrentBoard();
         SlicingDoesNotChangeTheAnswer();
         ABudgetBindsInsideOneAdvance();
@@ -40,6 +41,11 @@ internal static class KernelRolloutScenarios
         TheSameSeedReplaysTheSameActions();
         ARolloutDoesNotTouchTheSessionItWasForkedFrom();
         TheTournamentAlwaysReturnsALegalFirstAction();
+        TournamentScriptCacheKeepsTheCachedLine();
+        ThePlannerKeepsTheCachedScriptWhenTheRescanCannotBeatIt();
+        EndTurnStepWaitsForTheHumansInsteadOfDroppingTheScript();
+        ACachedScriptIsDroppedWhenTheLivingSeatSetChanges();
+        TheScriptContinuesThroughItsOwnPredictedDeath();
         TheTournamentLeavesTheRootUntouched();
         TheTournamentPicksTheBestEndingItFound();
         DeadlineCoverageKeepsNonDamageCandidates();
@@ -51,6 +57,318 @@ internal static class KernelRolloutScenarios
         TemporaryStatPotionNeedsMatchingCards();
         TheBoundaryNamesThePendingChoice();
         AnUnresolvedBoardDeclinesInsteadOfThrowing();
+        RecordedStatesAreTheBoardBeforeTheAction();
+    }
+
+    // R2 2026-09-27, exit 1 for each restored bug (work/strength-20260927-v1/r2-*.log):
+    // targets: opening search must consider the unshielded higher-HP target
+    // duplicates: identical Strikes must not consume separate opening candidates
+    // tactical: tactical rollout must attack the unshielded enemy, not printed-lethal into 100 block
+    // overblock: tactical rollout must attack when existing block already covers incoming damage
+    // potion-save: a bottle saving ten HP in a verified victory must be worth considering
+    // potion-waste: a bottle must not be spent on a tie or an unverified cutoff
+    // potion-admission: potion pass must run for a costly victory and skip a full-health victory
+    // potion-accounting: tournament endings must charge potion openings and keep card openings free
+    // intent: a simulated non-attack must not reuse the live root's attack intent
+    // potion-only: second pass must spend its budget on bottles instead of repeating card openings
+    // script-opening: cached script must include the Bash opening before the rollout suffix
+    // script-states: opening and suffix must have one before-action state per cached action
+    // script-suffix: cached index one must execute the first suffix action instead of skipping it
+    // R2 v2 continuation-roster: a bot already done this turn must remain controlled in future rollout turns
+    // R2 v2 continuation-consumer: the bot must actually play cards again after the simulated round boundary
+    internal static void StrengthRegressions()
+    {
+        CombatFeedbackScenarios.Run();
+        JointSearchScenarios.Run();
+        // R2 v4, old behavior exit 1 (work/strength-20260927-v4/r2-thorns.log):
+        // last actor dying to thorns must advance the surviving ready teammates into the next round
+        var (thornParty, thornCombat) = Board("LAST-ACTOR-THORNS");
+        foreach (var seat in thornParty)
+            foreach (var held in seat.PlayerCombatState!.Hand.Cards.ToArray())
+                seat.PlayerCombatState.Hand.RemoveInternal(held);
+        thornParty[^1].Creature.SetCurrentHpInternal(1);
+        thornParty[^1].PlayerCombatState!.Hand.AddInternal(thornCombat.CreateCard<Anger>(thornParty[^1]));
+        foreach (var foe in thornCombat.HittableEnemies)
+            ((MegaCrit.Sts2.Core.Models.Powers.ThornsPower)ModelDb.Power<MegaCrit.Sts2.Core.Models.Powers.ThornsPower>().ToMutable()).ApplyInternal(foe, 3, true);
+        var thornRoot = KernelSession.Capture(thornCombat);
+        var thornRun = KernelRollout.Run(thornRoot, thornParty, thornParty,
+            new RolloutOptions(RolloutPolicyKind.Kill, MaxSteps: 30));
+        Check(thornRun.RoundsAdvanced > 0 && thornRun.StopReason != "no-actor:all-ready",
+            "last actor dying to thorns must advance the surviving ready teammates into the next round");
+        Console.WriteLine("PASS: a last actor death does not strand every surviving seat as ready.");
+
+        // R2 v4, each action producer restored separately, exit 1:
+        // rollout card identity must use the current branch state: Kill / Tactical
+        // tournament opening identity must use the current branch state
+        // team search card identity must use the current branch state
+        // Evidence: work/strength-20260927-v4/r2-card-keys.json
+        var (keyParty, keyCombat) = Board("BRANCH-CARD-KEY");
+        foreach (var seat in keyParty)
+            foreach (var held in seat.PlayerCombatState!.Hand.Cards.ToArray())
+                seat.PlayerCombatState.Hand.RemoveInternal(held);
+        var keyCard = keyCombat.CreateCard<Anger>(keyParty[0]);
+        keyParty[0].PlayerCombatState!.Hand.AddInternal(keyCard);
+        var keyRoot = KernelSession.Capture(keyCombat);
+        var keyPredicted = keyRoot.Simulator.State.FindCard(keyCard)!;
+        keyRoot.Simulator.Upgrade(keyPredicted);
+        var expectedKey = CoopBots.Kernel.Vendor.CardChoiceSupport.ChoiceCardKey(keyPredicted);
+        foreach (var policy in AllPolicies)
+        {
+            var keyRun = KernelRollout.Run(keyRoot.Fork(), keyParty, keyParty,
+                new RolloutOptions(policy, MaxSteps: 1));
+            Check(keyRun.Actions[0].CardStateKey == expectedKey,
+                "rollout card identity must use the current branch state: " + policy);
+        }
+        var keyOpening = KernelTournament.FirstActions(keyRoot, [keyParty[0]], 10,
+            new TournamentOptions(IncludePotions: false, IncludeEndTurns: false));
+        Check(keyOpening.All(a => a.CardStateKey == expectedKey) && keyOpening.Count > 0,
+            "tournament opening identity must use the current branch state");
+        var keySearch = new KernelTeamSearch(keyRoot.Fork(), [keyParty[0]],
+            state => -state.Enemies.Sum(e => state.Hp(e)),
+            new KernelTeamSearch.Options(Depth: 1, MaxNodes: 20, IncludeEndTurns: false));
+        while (!keySearch.Advance(TimeSpan.FromSeconds(1), () => true)) { }
+        Check(keySearch.CompletedResult!.Actions[0].CardStateKey == expectedKey,
+            "team search card identity must use the current branch state");
+        Console.WriteLine("PASS: all action producers record branch card state after in-combat upgrades.");
+
+        // R2 v3 (exit 1 each, work/strength-20260927-v3/r2-outrage-*.log):
+        // Outrage must copy the played card's upgraded state instead of generating a base card
+        // Outrage copies must belong to each living recipient, including the caster
+        // Outrage must not generate copies for a dead teammate
+        var (copyParty, copyCombat) = Board("OUTRAGE-COPIES");
+        var outrage = copyCombat.CreateCard<Outrage>(copyParty[0]);
+        outrage.UpgradeInternal(); outrage.FinalizeUpgradeInternal();
+        copyParty[0].PlayerCombatState!.Hand.AddInternal(outrage);
+        copyParty[3].Creature.SetCurrentHpInternal(0);
+        var copyRoot = KernelSession.Capture(copyCombat);
+        Check(copyRoot.Play(outrage, copyCombat.HittableEnemies.First(), out var copyBoundary),
+            "upgraded Outrage fixture must play: " + copyBoundary);
+        var cloneForAlly = copyRoot.Discard(copyParty[1]).Single(c => c is Outrage);
+        var liveClone = outrage.CreateCloneForPlayer(copyParty[1]);
+        Check(CoopBots.Kernel.Vendor.CardChoiceSupport.ChoiceCardKey(cloneForAlly)
+            == CoopBots.Kernel.Vendor.CardChoiceSupport.ChoiceCardKey(liveClone),
+            "Outrage must copy the played card's upgraded state instead of generating a base card");
+        Check(cloneForAlly.Owner == copyParty[1] && copyRoot.Discard(copyParty[0]).Count(c => c is Outrage) == 2,
+            "Outrage copies must belong to each living recipient, including the caster");
+        Check(copyRoot.Simulator.History.OfType<CoopBots.Kernel.Vendor.Engine.InCombat.Simulation.CombatPredictionCardGeneratedEntry>().Count() == 3,
+            "Outrage must not generate copies for a dead teammate");
+        Console.WriteLine("PASS: Outrage clones match live upgraded cards and exclude dead recipients.");
+
+        var (openingParty, openingCombat) = Board("OPENING-SCRIPT-ALIGNMENT");
+        var opener = openingParty[0];
+        foreach (var card in opener.PlayerCombatState!.Hand.Cards.ToArray())
+            opener.PlayerCombatState.Hand.RemoveInternal(card);
+        opener.PlayerCombatState.Hand.AddInternal(openingCombat.CreateCard<Bash>(opener));
+        var openingRoot = KernelSession.Capture(openingCombat);
+        var opening = KernelTournament.Run(openingRoot, openingParty, openingParty,
+            new TournamentOptions(TopK: 1, IncludePotions: false, UsePolicyPortfolio: false), 30000);
+        Check(opening.FirstAction?.Card is Bash && opening.Script?[0].Card is Bash,
+            "cached script must include the Bash opening before the rollout suffix");
+        Check(opening.Script!.Count == opening.ScriptAliveStates!.Count
+            && opening.Script.Count == opening.ScriptEnemyStates!.Count,
+            "opening and suffix must have one before-action state per cached action");
+        var expectedSuffix = KernelRollout.Run(openingRoot.CardBranches(opening.FirstAction!.Card!,
+                opening.FirstAction.Target, maximumBranches: 1).First().State,
+            openingParty, openingParty);
+        Check(opening.Script.Count == expectedSuffix.Actions.Count + 1
+            && SameAction(opening.Script[1], expectedSuffix.Actions[0]),
+            "cached index one must execute the first suffix action instead of skipping it");
+        Console.WriteLine("PASS: opening action and rollout suffix are cached without skipping a step.");
+
+        // R2 (exit 1, r2-idle-end.log): empty hands must not bypass the tournament's pending end-turn step
+        // R2 idle-reset (exit 1): a runtime reset must preserve pending tournament ownership
+        // R2 idle-consume (exit 1): polling the empty hand must consume its end-turn exactly once
+        // Runtime must poll the stored end-turn even when every hand is empty.
+        var (idleParty, idleCombat) = Board("TOURNAMENT-IDLE-END");
+        foreach (var seat in idleParty)
+            foreach (var card in seat.PlayerCombatState!.Hand.Cards.ToArray())
+                seat.PlayerCombatState.Hand.RemoveInternal(card);
+        var idlePlanner = new KernelCombatPlanner();
+        var idleType = typeof(KernelCombatPlanner);
+        idleType.GetField("tournamentScript", Flags)!.SetValue(idlePlanner,
+            new[] { new KernelTeamSearch.Action(idleParty[0], null, null, EndTurn: true) });
+        idleType.GetField("tournamentScriptCombat", Flags)!.SetValue(idlePlanner, idleCombat);
+        idleType.GetField("tournamentScriptAliveStates", Flags)!.SetValue(idlePlanner,
+            new[] { idleParty.Select(p => p.NetId).OrderBy(id => id).ToArray() });
+        idleType.GetField("tournamentScriptEnemyStates", Flags)!.SetValue(idlePlanner,
+            new[] { idleCombat.HittableEnemies.Where(e => e.IsAlive).ToArray() });
+        Check(!(KernelCombatPlanner.NoAvailableCombatAction(idleParty) && !idlePlanner.HasPendingStep),
+            "empty hands must not bypass the tournament's pending end-turn step");
+        idlePlanner.Reset(); // The runtime also resets working state during enemy animations.
+        Check(idlePlanner.HasPendingStep, "a runtime reset must preserve pending tournament ownership");
+        var previousTournament = KernelCombatPlanner.TournamentOverride;
+        try
+        {
+            KernelCombatPlanner.TournamentOverride = true;
+            var idleStatus = idlePlanner.Poll(idleCombat, idleParty, 1, null, true, BotDifficulty.Pro, out var idleMove);
+            Check(idleStatus == KernelCombatPlanner.Status.Ready && idleMove is null
+                && idlePlanner.ConfirmedEndTurn == idleParty[0] && !idlePlanner.HasPendingStep,
+                "polling the empty hand must consume its end-turn exactly once");
+        }
+        finally { KernelCombatPlanner.TournamentOverride = previousTournament; }
+        Console.WriteLine("PASS: empty hands consume the tournament end-turn before the live round advances.");
+
+        var (returningParty, returningCombat) = Board("RETURNING-BOT");
+        // Global ordering can finish the original 80-HP board in round two
+        // before this seat is needed. Keep enemies alive long enough to test
+        // continuation ownership, independently of which seat now goes first.
+        foreach (var enemy in returningCombat.Enemies)
+        { enemy.SetMaxHpInternal(200); enemy.SetCurrentHpInternal(200); }
+        var eligible = returningParty.Skip(1).ToArray();
+        var planner = new KernelCombatPlanner();
+        var begin = typeof(KernelCombatPlanner).GetMethod("BeginTournamentPhase",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        Check((bool)begin.Invoke(planner, new object[] { returningCombat, eligible, true })!,
+            "returning-bot fixture must open a production tournament");
+        var productionOptions = (TournamentOptions)typeof(KernelCombatPlanner)
+            .GetField("tournamentOptions", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(planner)!;
+        Check(productionOptions.ContinuationActors?.Contains(returningParty[0]) == true,
+            "a bot already done this turn must remain controlled in future rollout turns");
+        var returningRoot = KernelSession.Capture(returningCombat);
+        Check(returningRoot.EndTurn(returningParty[0], 10, out _), "fixture must end one bot's current turn");
+        var returningResult = KernelTournament.Run(returningRoot, returningParty, eligible,
+            productionOptions with { TopK = 1, UsePolicyPortfolio = false, MaxDegreeOfParallelism = 1 }, 30000);
+        Check(returningResult.Script!.Any(a => a.Player == returningParty[0] && a.Card is not null),
+            "the bot must actually play cards again after the simulated round boundary");
+        Console.WriteLine("PASS: current eligibility does not turn ended bots into passive humans for later rounds.");
+
+        var (party, combat) = Board("TACTICAL-SHIELD");
+        var enemies = combat.Enemies.ToArray();
+        enemies[0].SetCurrentHpInternal(4);
+        enemies[0].GainBlockInternal(100);
+        enemies[1].SetCurrentHpInternal(12);
+        var root = KernelSession.Capture(combat);
+        var choices = KernelTournament.FirstActions(root, [party[0]], 20,
+            new TournamentOptions(IncludePotions: false));
+        Check(choices.Any(c => ReferenceEquals(c.Target, enemies[1])),
+            "opening search must consider the unshielded higher-HP target");
+        Check(choices.Count == 2, "identical Strikes must not consume separate opening candidates");
+        var outcome = KernelRollout.Run(root.Fork(), party, party,
+            new RolloutOptions(RolloutPolicyKind.Tactical, MaxSteps: 1));
+        Check(ReferenceEquals(outcome.Actions[0].Target, enemies[1]),
+            "tactical rollout must attack the unshielded enemy, not printed-lethal into 100 block");
+        Console.WriteLine("PASS: target coverage, duplicate pruning and resolved-damage targeting.");
+
+        var (defenders, defense) = Board("TACTICAL-OVERBLOCK");
+        var actor = defenders[0];
+        foreach (var card in actor.PlayerCombatState!.Hand.Cards.ToArray()) actor.PlayerCombatState.Hand.RemoveInternal(card);
+        actor.PlayerCombatState.Hand.AddInternal(defense.CreateCard<DefendIronclad>(actor));
+        actor.PlayerCombatState.Hand.AddInternal(defense.CreateCard<StrikeIronclad>(actor));
+        actor.Creature.GainBlockInternal(100);
+        var defended = KernelRollout.Run(KernelSession.Capture(defense), defenders, defenders,
+            new RolloutOptions(RolloutPolicyKind.Tactical, MaxSteps: 1));
+        Check(defended.Actions[0].Card is StrikeIronclad,
+            "tactical rollout must attack when existing block already covers incoming damage");
+        Console.WriteLine("PASS: tactical rollout does not spend its first energy on redundant defence.");
+        var baseline = new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [30, 30, 30, 30], 0, 0);
+        var saving = baseline with { PostCombatHp = new[] { 40, 30, 30, 30 }, ResourcesConsumed = 1 };
+        var waste = baseline with { ResourcesConsumed = 1 };
+        Check(KernelPotionPolicy.Improves(baseline, saving),
+            "a bottle saving ten HP in a verified victory must be worth considering");
+        Check(!KernelPotionPolicy.Improves(baseline, waste)
+            && !KernelPotionPolicy.Improves(baseline, saving with { Victory = false, Kind = EvidenceKind.EstimatedCutoff }),
+            "a bottle must not be spent on a tie or an unverified cutoff");
+        Console.WriteLine("PASS: potions can buy HP in victories without being spent on ties or cutoffs.");
+        party[0].AddPotionInternal(ModelDb.Potion<FirePotion>().ToMutable(), silent: true);
+        var stocked = KernelSession.Capture(combat);
+        Check(KernelPotionPolicy.WorthComparing(stocked, party, party, baseline)
+            && !KernelPotionPolicy.WorthComparing(stocked, party, party,
+                baseline with { PostCombatHp = new[] { 80, 80, 80, 80 } }),
+            "potion pass must run for a costly victory and skip a full-health victory");
+        var bottleChoices = KernelTournament.FirstActions(stocked, party, 20,
+            new TournamentOptions(IncludePotions: true, PotionsOnly: true));
+        Check(bottleChoices.Count > 0 && bottleChoices.All(a => a.Potion is not null),
+            "second pass must spend its budget on bottles instead of repeating card openings");
+        var potionResult = KernelTournament.Run(stocked, party, party,
+            new TournamentOptions(TopK: 20, IncludePotions: true, UsePolicyPortfolio: false,
+                Rollout: new RolloutOptions(MaxSteps: 1)), 30000);
+        Check(potionResult.Considered.Any(r => r.ResourcesConsumed == 1)
+            && potionResult.Considered.Any(r => r.ResourcesConsumed == 0),
+            "tournament endings must charge potion openings and keep card openings free");
+        Console.WriteLine("PASS: potion pass admission and actual tournament resource accounting.");
+
+        var branch = root.Fork();
+        var simulatedCombat = typeof(KernelSession).GetProperty("Combat",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(branch)!;
+        var forceMove = simulatedCombat.GetType().GetMethod("ForceMonsterMove",
+            new[] { typeof(MegaCrit.Sts2.Core.Entities.Creatures.Creature), typeof(MoveState) })!;
+        foreach (var enemy in enemies)
+            forceMove.Invoke(simulatedCombat, new object[] { enemy,
+                new MoveState("TEST_BUFF", _ => Task.CompletedTask, new BuffIntent()) });
+        Check(branch.CurrentAttacks().Count == 0,
+            "a simulated non-attack must not reuse the live root's attack intent");
+        Console.WriteLine("PASS: non-attack branches do not inherit stale live damage forecasts.");
+
+
+    }
+
+    internal static void StrengthProbe()
+    {
+        for (var sample = 0; sample < 4; sample++)
+        {
+            var (party, combat) = Board($"STRENGTH-COST-{sample}");
+            foreach (var player in party)
+            {
+                player.PlayerCombatState!.Hand.AddInternal(combat.CreateCard<DefendIronclad>(player));
+                player.PlayerCombatState.Hand.AddInternal(combat.CreateCard<Bash>(player));
+                player.PlayerCombatState.Hand.AddInternal(combat.CreateCard<ShrugItOff>(player));
+                foreach (var card in player.PlayerCombatState.DrawPile.Cards.ToArray())
+                    player.PlayerCombatState.DrawPile.RemoveInternal(card);
+                for (var i = 0; i < 15; i++)
+                    player.PlayerCombatState.DrawPile.AddInternal(i % 3 == 0
+                        ? combat.CreateCard<DefendIronclad>(player) : combat.CreateCard<StrikeIronclad>(player));
+            }
+            foreach (var enemy in combat.Enemies)
+            {
+                enemy.SetMaxHpInternal(100); enemy.SetCurrentHpInternal(100);
+                ModelDb.Power<MegaCrit.Sts2.Core.Models.Powers.StrengthPower>().ToMutable()
+                    .ApplyInternal(enemy, 7, true);
+            }
+            var root = KernelSession.Capture(combat);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var allocated = GC.GetTotalAllocatedBytes(false);
+            var result = KernelTournament.Run(root, party, party,
+                new TournamentOptions(TopK: 20, IncludePotions: false,
+                    MaxDegreeOfParallelism: Math.Clamp(Environment.ProcessorCount - 2, 1, 16)), 3200);
+            Console.WriteLine($"STRENGTH PROBE sample={sample} warmup={sample == 0} "
+                + $"ms={watch.Elapsed.TotalMilliseconds:F1} allocMB={(GC.GetTotalAllocatedBytes(false) - allocated) / 1048576.0:F1} "
+                + $"rollouts={result.Rollouts} stop={result.StopReason} victory={result.Record?.Victory} "
+                + $"hp={string.Join('/', result.Record?.PostCombatHp ?? [])}");
+        }
+    }
+
+    /// <summary>
+    /// A rollout records the board BEFORE each action, and the script cache depends on it: it
+    /// compares that entry against the LIVE board, which is the state after the previous step.
+    /// Recording AFTER the action put the comparison one step too far ahead, so live always
+    /// looked like it had an EXTRA enemy. Measured live 2026-09-27 with the diff instrumentation:
+    /// 13/13 mismatches in one round were `missing=[] extra=[X]`, and the enemy-set check fired
+    /// 20-34 times a run with more than half of them in the first half of a script — the
+    /// tournament dropped and re-searched its plan after almost every kill.
+    ///
+    /// CHECKED (R2): moving the two snapshot calls back below `session = resolved.State`
+    /// (and restoring the EndTurn branch's post-call snapshots) turns this red, verbatim:
+    ///   System.Exception: the step that wins the fight is the killing blow, so the board
+    ///   recorded for it must still show a living enemy, got 0.
+    /// </summary>
+    private static void RecordedStatesAreTheBoardBeforeTheAction()
+    {
+        var (party, combat) = Board("ROLLOUT-STATE-TIMING");
+        var root = KernelSession.Capture(combat);
+        var rootEnemies = root.Enemies.Count;
+        var outcome = KernelRollout.Run(root.Fork(), party, party,
+            new RolloutOptions(RolloutPolicyKind.Kill, MaxRounds: 30, Seed: 3));
+        Check(outcome.Actions.Count > 0, "the probe needs a rollout with at least one action.");
+        Check(outcome.EnemyStates.Count == outcome.Actions.Count,
+            "the enemy-state array must stay index-aligned with the actions.");
+        // The step that ends a won fight is the killing blow, so the board recorded FOR it must
+        // still show the enemy it killed. Recording after the action leaves that entry empty.
+        Check(!outcome.Victory || outcome.EnemyStates[^1].Length > 0,
+            "the step that wins the fight is the killing blow, so the board recorded for it must "
+            + $"still show a living enemy, got {outcome.EnemyStates[^1].Length}.");
+        Console.WriteLine("PASS: a rollout records the board before each action, which is exactly "
+            + "what the script cache compares the live board against.");
     }
 
     // R2 2026-09-21: cached rootSession ?? Capture -> exit 1:
@@ -117,11 +435,14 @@ internal static class KernelRolloutScenarios
         var deadline = Environment.TickCount64 + 60_000;
         while (Environment.TickCount64 < deadline)
         {
-            var args = new object?[] { combat, party, point, null };
+            // Match TryTournamentDecision(combat, actors, humansFinished, point, out decision).
+            // These fixtures are all-bot, so humansFinished=true is the honest value; the
+            // all-seat-driven gate would allow end-turn either way.
+            var args = new object?[] { combat, party, true, point, null };
             var outcome = method.Invoke(planner, args)!.ToString()!;
             if (outcome != "Pending")
             {
-                decision = args[3] as TeamCombatPlanner.Decision;
+                decision = args[4] as TeamCombatPlanner.Decision;
                 return outcome == "Decided";
             }
             Thread.Sleep(1);
@@ -291,7 +612,7 @@ internal static class KernelRolloutScenarios
         Console.WriteLine($"PORTFOLIO PROBE: single-policy HP={string.Join(",", evaluated.Select(r => r.PostCombatHp.Sum()))}; portfolio HP={result.Record!.PostCombatHp.Sum()}; ms={timer.Elapsed.TotalMilliseconds:F1}; rollouts={result.Rollouts}");
         Check(TerminalComparer.Compare(result.Record!, best) == 0,
             "portfolio must match the best independently evaluated policy from the same opening");
-        Check(result.Rollouts == 3, "portfolio must count all three actual rollouts");
+        Check(result.Rollouts == AllPolicies.Length, "portfolio must count every actual rollout");
         Console.WriteLine("PASS: portfolio evaluates independent policy states and counts every rollout.");
     }
 
@@ -420,14 +741,27 @@ internal static class KernelRolloutScenarios
             new TournamentOptions(TopK: 20, IncludePotions: false));
         Check(first.Any(action => action.EndTurn),
             "the hold rule must put an end-turn candidate into the tournament's first actions");
-        Console.WriteLine("PASS: a wasted Wisp is held, and ending the turn is a real first action.");
+        // A mixed table with a human still acting passes IncludeEndTurns=false: the runtime
+        // would refuse the end-turn, and re-asking every tick would burn a tournament per frame.
+        var suppressed = KernelTournament.FirstActions(root, party, topK: 20,
+            new TournamentOptions(TopK: 20, IncludePotions: false, IncludeEndTurns: false));
+        Check(suppressed.Count > 0,
+            "suppressing end-turn must not take the held card's own candidates away.");
+        Check(!suppressed.Any(action => action.EndTurn),
+            "IncludeEndTurns=false must remove the hold rule's end-turn candidate; a mixed table "
+            + "with a human still acting depends on it.");
+        Console.WriteLine("PASS: a wasted Wisp is held, ending the turn is a real first action, and "
+            + "IncludeEndTurns=false removes it without removing the cards.");
     }
 
     // CHECKED (R2) 2026-09-22: making the non-energy hold branch return false turns this
     // red, verbatim:
     //   System.Exception: Piercing Wail into a turn whose attack is already fully blocked
     //   must be held, not exhausted for 2 damage.
-    private static void HoldOptionAppearsForLowThreatExhaust()
+    // R2 repeated with corrected two-total-HP fixture, 2026-10-03, exit 1:
+    // System.Exception: Piercing Wail into a turn whose attack is already fully blocked must be held, not exhausted for 2 damage.
+    // work/decision-followup-20261003/r2-minor-hold.log (production hold disabled, restored).
+    internal static void HoldOptionAppearsForLowThreatExhaust()
     {
         var (party, combat) = Board("HOLD-WAIL");
         var owner = party[0];
@@ -435,6 +769,10 @@ internal static class KernelRolloutScenarios
         foreach (var card in state.Hand.Cards.ToArray()) state.Hand.RemoveInternal(card);
         if (state.Energy > 1) state.LoseEnergy(state.Energy - 1);
         owner.Creature.GainBlockInternal(50);
+        // 2026-10-03: the old fixture exposed THREE allies to 2 HP each,
+        // despite its assertion saying "2 damage". Preserve the minor-total
+        // conservation case; aggregate 9/24 HP pressure has separate coverage.
+        foreach (var ally in party.Skip(2)) ally.Creature.GainBlockInternal(50);
         var wail = combat.CreateCard<PiercingWail>(owner);
         state.Hand.AddInternal(wail);
         var root = KernelSession.Capture(combat);
@@ -638,8 +976,326 @@ internal static class KernelRolloutScenarios
         Check(result.Record is not null, "a returned first action must carry its ending record.");
         Check(result.StopReason.Length > 0, "the tournament must say how it stopped.");
         Check(result.Rollouts > 0, "it returned an action without rolling anything out.");
+        Check(result.Script is { Count: > 0 }, "the winning roll-out must expose its whole script, "
+            + "not only its first action; without that the planner cannot keep the line.");
+        // NOT SameAction: the roll-out records the RESOLVED action (a fork's card instance plus
+        // its choice vector), while FirstAction is the candidate. Compare what a reader means by
+        // "the same first action": seat, card identity, target, potion, end-turn.
+        var scriptFirst = result.Script![0];
+        Check(scriptFirst.Player.NetId == result.FirstAction!.Player.NetId
+            && scriptFirst.Card?.Id.Entry == result.FirstAction.Card?.Id.Entry
+            && scriptFirst.Target?.CombatId == result.FirstAction.Target?.CombatId
+            && scriptFirst.Potion?.Id.Entry == result.FirstAction.Potion?.Id.Entry
+            && scriptFirst.EndTurn == result.FirstAction.EndTurn,
+            "the cached script must start with the first action the tournament returned.");
         Console.WriteLine("PASS: the tournament returns a legal first action with its ending record "
-            + "for every board where an action exists.");
+            + "and the full winning script for every board where an action exists.");
+    }
+
+    // The stored-step emitter now runs TWO owner-ordered reviews BEFORE it will replay a cached
+    // step: ReviewVictoryAtRound (owner 2026-10-04: a win predicted before an enemy choice must
+    // not permanently exempt a changed live state) and CompareShortVictory (act2-priority
+    // 2026-10-04: an execution-time short kill may replace the line only when a native replay
+    // confirms it is strictly better). Those reviews have their own fixtures; the two
+    // cache-contract fixtures below inject a stored line directly and assert the stored step is
+    // emitted, so they must mark the round reviewed and stamp the short-victory comparison for
+    // the current board. Without this the emitter starts a review, returns false, and the
+    // assertion fails for a reason that is not the cache contract it exists to pin.
+    private static void StandardizeCachedScriptGuards(KernelCombatPlanner planner, Type plannerType, CombatState combat)
+    {
+        plannerType.GetField("victoryCheckedRound", Flags)!.SetValue(planner, combat.RoundNumber);
+        plannerType.GetField("shortVictoryStamp", Flags)!.SetValue(planner, KernelSession.CaptureLivePartyText(combat));
+    }
+
+    // (5b) THE SCRIPT CACHE. The measured final-boss failure was: first card finds VICTORY,
+    // every later re-search finds WIPE hp=0/0/0/0, and the line dies after one step. Keep the
+    // winning roll-out's whole action list and play its next step while the fresh tournament
+    // cannot beat its ending. This asserts both halves: the comparator boundary and that a
+    // cached step can actually be emitted as a decision.
+    internal static void TournamentScriptCacheKeepsTheCachedLine()
+    {
+        var (party, combat) = Board("TOURNAMENT-SCRIPT");
+        var actors = party.ToArray();
+        var result = KernelTournament.Run(KernelSession.Capture(combat), party, actors,
+            new TournamentOptions(TopK: 8), budgetMs: 8000);
+        Check(result.Script is { Count: > 1 },
+            "the fixture must produce a multi-step winning line, or the cache is untestable.");
+        var script = result.Script!;
+
+        // The boundary the user asked for: only a strictly better fresh ending may displace the
+        // cached script. A wipe does not displace a victory; an unverified/null fresh ending is
+        // not evidence either.
+        var victory = new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "",
+            [1, 1, 1, 1], 0, 0);
+        var wipe = new TerminalRecord(false, EvidenceKind.VerifiedTerminal, "",
+            [0, 0, 0, 0], 4, 0);
+        Check(!KernelCombatPlanner.FreshEndingDoesNotBeat(victory, wipe),
+            "a fresh victory must displace a cached wipe script.");
+        Check(KernelCombatPlanner.FreshEndingDoesNotBeat(wipe, victory),
+            "a fresh wipe must NOT displace a cached victory script.");
+        Check(KernelCombatPlanner.FreshEndingDoesNotBeat(null, victory),
+            "a null fresh ending is not evidence of a better line and must not displace the script.");
+
+        // Emission: find a step after the first that is already legal on the opening board
+        // (the winning line plays one Strike per seat), cache it on a planner, and drive the
+        // private emitter the way TryTournamentDecision does. The step must also expect the
+        // opening living-seat set, because that is what the private emitter validates.
+        Check(result.ScriptAliveStates is { Count: > 1 } && result.ScriptAliveStates.Count == script.Count,
+            "the winning script must expose one living-seat prediction per action.");
+        var openingSeats = combat.Players.Where(player => player.Creature.IsAlive)
+            .Select(player => player.NetId).OrderBy(id => id).ToArray();
+        var step = -1;
+        for (var i = 1; i < script.Count; i++)
+        {
+            var action = script[i];
+            if (action.Card is null || !party.Contains(action.Player)) continue;
+            if (!result.ScriptAliveStates![i].SequenceEqual(openingSeats)) continue;
+            var live = KernelSession.FindLiveCardByKey(action.Player, action.CardStateKey, action.CardStateOccurrence);
+            if (live is not null && live.CanPlayTargeting(action.Target)) { step = i; break; }
+        }
+        Check(step >= 0, "the winning script must contain a later step that is playable from "
+            + "the opening board and expects the opening party, or the cache cannot be tested end to end.");
+
+        var planner = new KernelCombatPlanner();
+        var plannerType = typeof(KernelCombatPlanner);
+        plannerType.GetField("tournamentScript", Flags)!.SetValue(planner, script);
+        plannerType.GetField("tournamentScriptRecord", Flags)!.SetValue(planner, result.Record);
+        plannerType.GetField("tournamentScriptCombat", Flags)!.SetValue(planner, combat);
+        plannerType.GetField("tournamentScriptIndex", Flags)!.SetValue(planner, step);
+        plannerType.GetField("tournamentScriptAliveStates", Flags)!.SetValue(planner, result.ScriptAliveStates);
+        plannerType.GetField("tournamentScriptEnemyStates", Flags)!.SetValue(planner, result.ScriptEnemyStates);
+        StandardizeCachedScriptGuards(planner, plannerType, combat);
+        var emit = plannerType.GetMethod("TryEmitFromTournamentScript", Flags)!;
+        // Match TryEmitFromTournamentScript(combat, actors, humansFinished, out decision).
+        // This fixture is all-bot, so end-turn steps are allowed.
+        var args = new object?[] { combat, party, true, null };
+        var emitted = (bool)emit.Invoke(planner, args)!;
+        var decision = args[3] as TeamCombatPlanner.Decision;
+        Check(emitted && decision is not null,
+            "a cached step that is playable on the live board must emit a decision.");
+        Check(ReferenceEquals(decision!.Player, script[step].Player),
+            "the cached step must be emitted for the seat that owns it.");
+        Check(decision.Move.Card is not null && script[step].Card is not null
+            && decision.Move.Card.Id.Entry == script[step].Card!.Id.Entry,
+            "the cached step must emit the card the script named.");
+        Check(decision.Move.Reason.Contains("kernel-tournament-script", StringComparison.Ordinal),
+            "the emitted decision must be marked as a cached tournament script step, not a fresh search.");
+        Console.WriteLine("PASS: a winning tournament line is cached, a worse fresh ending cannot "
+            + "displace it, and its next executable step is emitted as the decision.");
+    }
+
+    // (5c) THE WIRING, not just the helper: feed the planner a cached two-step line whose
+    // recorded ending is a perfect victory, then drive the real decision path. The fresh
+    // tournament cannot find an ending that beats a zero-loss full-HP victory, so the decision
+    // must come from the cached script's second step rather than from the fresh first action.
+    private static void ThePlannerKeepsTheCachedScriptWhenTheRescanCannotBeatIt()
+    {
+        var (party, combat) = Board("TOURNAMENT-SCRIPT-WIRING");
+        var enemy = combat.HittableEnemies.First();
+        CardModel Strike(Player player) => player.PlayerCombatState!.Hand.Cards
+            .First(card => card.Id.Entry == "STRIKE_IRONCLAD");
+        var first = Strike(party[0]);
+        var second = Strike(party[1]);
+        KernelTeamSearch.Action Step(Player player, CardModel card) => new(player, card, enemy,
+            CardStateKey: CoopBots.Kernel.Vendor.CardChoiceSupport.ChoiceCardKey(card),
+            CardStateOccurrence: 0);
+        var script = new[] { Step(party[0], first), Step(party[1], second) };
+
+        var planner = new KernelCombatPlanner();
+        var plannerType = typeof(KernelCombatPlanner);
+        plannerType.GetField("tournamentScript", Flags)!.SetValue(planner, script);
+        plannerType.GetField("tournamentScriptRecord", Flags)!.SetValue(planner,
+            new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [80, 80, 80, 80], 0, 0));
+        plannerType.GetField("tournamentScriptCombat", Flags)!.SetValue(planner, combat);
+        plannerType.GetField("tournamentScriptIndex", Flags)!.SetValue(planner, 1);
+        var aliveAtOpening = combat.Players.Where(player => player.Creature.IsAlive)
+            .Select(player => player.NetId).OrderBy(id => id).ToArray();
+        plannerType.GetField("tournamentScriptAliveStates", Flags)!.SetValue(planner,
+            new[] { aliveAtOpening, aliveAtOpening });
+        // The enemy half of the same prediction: the script is only replayable while the board
+        // still has the enemies its line expected (see RunContinuationInvariants, invariant 7).
+        var enemiesAtOpening = combat.HittableEnemies.Where(e => e.IsAlive).ToArray();
+        plannerType.GetField("tournamentScriptEnemyStates", Flags)!.SetValue(planner,
+            new[] { enemiesAtOpening, enemiesAtOpening });
+        StandardizeCachedScriptGuards(planner, plannerType, combat);
+
+        var decided = DriveTournament(planner, combat, party, out var decision, "script-wiring-point");
+        Check(decided && decision is not null,
+            "the cached script must decide when the fresh tournament cannot beat its ending.");
+        // THE STUTTER GUARD, CHECKED FIRST so this is the assertion a regression trips.
+        // Live 2026-09-23 mixed table: the planner re-ran the whole tournament (both passes,
+        // ~6 ms of the main thread every frame) on every stored step just to confirm the
+        // stored ending. A stored step must be replayed, not re-derived: zero fresh passes.
+        //
+        // CHECKED (R2) 2026-09-23: mutating the stored-line branch to
+        // `if (false && HasTournamentScript)` (i.e. restoring the per-step re-search) turns
+        // this red, verbatim:
+        //   System.Exception: following a stored step must not run a fresh tournament pass;
+        //   that per-step re-search is what made the mixed-table animation stutter.
+        //      at KernelRolloutScenarios.ThePlannerKeepsTheCachedScriptWhenTheRescanCannotBeatIt()
+        Check((int)plannerType.GetField("tournamentPasses", Flags)!.GetValue(planner)! == 0,
+            "following a stored step must not run a fresh tournament pass; that per-step "
+            + "re-search is what made the mixed-table animation stutter.");
+        Check(ReferenceEquals(decision!.Player, party[1]),
+            "the cached script's second step must be emitted for its own seat.");
+        Check(decision.Move.Reason.Contains("kernel-tournament-script", StringComparison.Ordinal),
+            "the decision must be attributed to the cached script, not to the fresh search.");
+        Console.WriteLine("PASS: the planner keeps and executes the cached script when the fresh "
+            + "tournament cannot beat its recorded ending, without paying for a fresh search.");
+    }
+
+    // (5c-2) THE MIXED-TABLE WAIT. A stored line may contain an end-turn step for a driven seat
+    // while a real player is still acting. BotRuntime will not submit it yet, so the old code
+    // dropped the whole line and re-searched; measured live 2026-09-23 that guard alone fired
+    // 180 times on one fight, each one a full fresh tournament (both passes) whose only finding
+    // was the same WIPE. The step is VALID — it just cannot be submitted yet — so the planner
+    // must keep the line and park until the humans finish.
+    // R2 2026-10-09: actual production parking fault, compiled baseline 0 -> RED 1 -> exact restore GREEN 0.
+    // Proof: work/architecture-refactor-20261009/r2/mixed-endturn-contract-v1/proof-v2/proof.json
+    // Actual RED: System.Exception: parking on the humans must not run a fresh tournament; that churn was the mixed-table stutter.
+    internal static void EndTurnStepWaitsForTheHumansInsteadOfDroppingTheScript()
+    {
+        var (party, combat) = MixedBoard("MIXED-END-TURN");
+        Check(!KernelCombatPlanner.AllSeatsDriven(combat),
+            "the fixture must have a real player's seat, or the end-turn would be legal.");
+        Check(!KernelCombatPlanner.TournamentCanEndTurn(combat, humansFinished: false),
+            "an unfinished human must gate the end-turn step.");
+
+        var endTurn = new KernelTeamSearch.Action(party[1], null, null, EndTurn: true);
+        var planner = new KernelCombatPlanner();
+        var plannerType = typeof(KernelCombatPlanner);
+        plannerType.GetField("tournamentScript", Flags)!.SetValue(planner, new[] { endTurn });
+        plannerType.GetField("tournamentScriptRecord", Flags)!.SetValue(planner,
+            new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [80, 80, 80, 80], 0, 0));
+        plannerType.GetField("tournamentScriptCombat", Flags)!.SetValue(planner, combat);
+        plannerType.GetField("tournamentScriptIndex", Flags)!.SetValue(planner, 0);
+        var alive = combat.Players.Where(player => player.Creature.IsAlive)
+            .Select(player => player.NetId).OrderBy(id => id).ToArray();
+        plannerType.GetField("tournamentScriptAliveStates", Flags)!.SetValue(planner, new[] { alive });
+        plannerType.GetField("tournamentScriptEnemyStates", Flags)!.SetValue(planner,
+            new[] { combat.HittableEnemies.Where(e => e.IsAlive).ToArray() });
+        StandardizeCachedScriptGuards(planner, plannerType, combat);
+
+        // This intentionally mixed fixture needs the same native root and
+        // continuation lease that production adoption captures. The human
+        // remains human; an unbound injected tail must legitimately re-root.
+        var mixedRoot = KernelCombatCapture.Capture(combat);
+        plannerType.GetField("tournamentRoot", Flags)!.SetValue(planner, mixedRoot);
+        plannerType.GetMethod("CaptureMixedContinuation", Flags)!.Invoke(planner,
+            new object?[] { mixedRoot, combat, new[] { endTurn }, 0 });
+
+        var method = plannerType.GetMethod("TryTournamentDecision", Flags)!;
+        var args = new object?[] { combat, party, false, "mixed-end-turn-point", null };
+        var outcome = method.Invoke(planner, args)!.ToString()!;
+        Check(outcome == "Pending",
+            $"an end-turn that must wait for the humans must park, not re-search (got {outcome}).");
+        Check(args[4] is null, "parking must not hand the caller a decision.");
+        Check(plannerType.GetField("tournamentScript", Flags)!.GetValue(planner) is not null,
+            "the valid end-turn line must be kept, not dropped.");
+        Check((int)plannerType.GetField("tournamentScriptIndex", Flags)!.GetValue(planner)! == 0,
+            "the cursor must not advance past a step that was never submitted.");
+        Check((int)plannerType.GetField("tournamentPasses", Flags)!.GetValue(planner)! == 0,
+            "parking on the humans must not run a fresh tournament; that churn was the "
+            + "mixed-table stutter.");
+        Console.WriteLine("PASS: a stored end-turn waiting for the humans keeps the line and "
+            + "parks, instead of dropping it for a fresh tournament.");
+    }
+
+    // (5d) A SCRIPT'S ROOT INCLUDES WHO IS ALIVE. The live 2026-09-23 Decimillipede wipe had a
+    // cached VICTORY line, then a seat died mid-fight; the old code skipped the dead seat's
+    // steps and kept using the pre-death record, so fresh WIPE results were overruled. A death
+    // (or revive) must drop the script and hand the decision back to the fresh tournament.
+    private static void ACachedScriptIsDroppedWhenTheLivingSeatSetChanges()
+    {
+        var (party, combat) = Board("TOURNAMENT-SCRIPT-DEATH");
+        var enemy = combat.HittableEnemies.First();
+        CardModel Strike(Player player) => player.PlayerCombatState!.Hand.Cards
+            .First(card => card.Id.Entry == "STRIKE_IRONCLAD");
+        KernelTeamSearch.Action Step(Player player, CardModel card) => new(player, card, enemy,
+            CardStateKey: CoopBots.Kernel.Vendor.CardChoiceSupport.ChoiceCardKey(card),
+            CardStateOccurrence: 0);
+        var script = new[] { Step(party[0], Strike(party[0])), Step(party[1], Strike(party[1])) };
+
+        var planner = new KernelCombatPlanner();
+        var plannerType = typeof(KernelCombatPlanner);
+        plannerType.GetField("tournamentScript", Flags)!.SetValue(planner, script);
+        plannerType.GetField("tournamentScriptRecord", Flags)!.SetValue(planner,
+            new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [80, 80, 80, 80], 0, 0));
+        plannerType.GetField("tournamentScriptCombat", Flags)!.SetValue(planner, combat);
+        plannerType.GetField("tournamentScriptIndex", Flags)!.SetValue(planner, 1);
+        var aliveAtAdoption = combat.Players.Where(player => player.Creature.IsAlive)
+            .Select(player => player.NetId).OrderBy(id => id).ToArray();
+        plannerType.GetField("tournamentScriptAliveStates", Flags)!.SetValue(planner,
+            new[] { aliveAtAdoption, aliveAtAdoption });
+        var enemiesAtAdoption = combat.HittableEnemies.Where(e => e.IsAlive).ToArray();
+        plannerType.GetField("tournamentScriptEnemyStates", Flags)!.SetValue(planner,
+            new[] { enemiesAtAdoption, enemiesAtAdoption });
+
+        // Kill a seat that the script was priced with. The next step belongs to ANOTHER seat,
+        // so only the living-seat check can catch this; the old skip loop would have played it.
+        party[0].Creature.SetCurrentHpInternal(0);
+        Check(!party[0].Creature.IsAlive, "the fixture must actually kill the first seat.");
+        // Stamp AFTER the kill: the short-victory comparison caches on the captured text, and
+        // the emitter reads the live board, so the guard must describe the board it will see.
+        StandardizeCachedScriptGuards(planner, plannerType, combat);
+
+        var emit = plannerType.GetMethod("TryEmitFromTournamentScript", Flags)!;
+        var args = new object?[] { combat, party, true, null };
+        var emitted = (bool)emit.Invoke(planner, args)!;
+        Check(!emitted && args[3] is null,
+            "a script priced for a different living seat set must not emit a step after a death.");
+        Check(plannerType.GetField("tournamentScript", Flags)!.GetValue(planner) is null,
+            "the stale script must be cleared, not left to override the fresh tournament.");
+        Console.WriteLine("PASS: a death invalidates the cached script instead of being skipped.");
+    }
+
+    // (5e) THE OTHER HALF: a script that PREDICTED the death must still be allowed to continue.
+    // The per-step living-seat prediction is what separates "the line already knows this seat is
+    // gone" from "the live death diverged from the line".
+    private static void TheScriptContinuesThroughItsOwnPredictedDeath()
+    {
+        var (party, combat) = Board("TOURNAMENT-SCRIPT-PREDICTED-DEATH");
+        var enemy = combat.HittableEnemies.First();
+        CardModel Strike(Player player) => player.PlayerCombatState!.Hand.Cards
+            .First(card => card.Id.Entry == "STRIKE_IRONCLAD");
+        KernelTeamSearch.Action Step(Player player, CardModel card) => new(player, card, enemy,
+            CardStateKey: CoopBots.Kernel.Vendor.CardChoiceSupport.ChoiceCardKey(card),
+            CardStateOccurrence: 0);
+        var script = new[] { Step(party[0], Strike(party[0])), Step(party[1], Strike(party[1])) };
+        var allAlive = combat.Players.Where(player => player.Creature.IsAlive)
+            .Select(player => player.NetId).OrderBy(id => id).ToArray();
+        var withoutFirst = allAlive.Where(id => id != party[0].NetId).ToArray();
+
+        var planner = new KernelCombatPlanner();
+        var plannerType = typeof(KernelCombatPlanner);
+        plannerType.GetField("tournamentScript", Flags)!.SetValue(planner, script);
+        plannerType.GetField("tournamentScriptRecord", Flags)!.SetValue(planner,
+            new TerminalRecord(true, EvidenceKind.VerifiedTerminal, "", [0, 70, 70, 70], 1, 0));
+        plannerType.GetField("tournamentScriptCombat", Flags)!.SetValue(planner, combat);
+        plannerType.GetField("tournamentScriptIndex", Flags)!.SetValue(planner, 1);
+        // Step 0 expected the whole party; step 1 expected the first seat to be gone.
+        plannerType.GetField("tournamentScriptAliveStates", Flags)!.SetValue(planner,
+            new[] { allAlive, withoutFirst });
+        var enemiesThroughout = combat.HittableEnemies.Where(e => e.IsAlive).ToArray();
+        plannerType.GetField("tournamentScriptEnemyStates", Flags)!.SetValue(planner,
+            new[] { enemiesThroughout, enemiesThroughout });
+
+        party[0].Creature.SetCurrentHpInternal(0);
+        Check(!party[0].Creature.IsAlive, "the fixture must actually kill the first seat.");
+        // Stamp AFTER the kill: the short-victory comparison caches on the captured text, and
+        // the emitter reads the live board, so the guard must describe the board it will see.
+        StandardizeCachedScriptGuards(planner, plannerType, combat);
+
+        var emit = plannerType.GetMethod("TryEmitFromTournamentScript", Flags)!;
+        var args = new object?[] { combat, party, true, null };
+        var emitted = (bool)emit.Invoke(planner, args)!;
+        var decision = args[3] as TeamCombatPlanner.Decision;
+        Check(emitted && decision is not null && ReferenceEquals(decision.Player, party[1]),
+            "a step whose own living-seat prediction matches the live board must still be emitted.");
+        Check(decision!.Move.Reason.Contains("kernel-tournament-script", StringComparison.Ordinal),
+            "the continued step must stay attributed to the cached script.");
+        Console.WriteLine("PASS: the cached script continues through a death it predicted, "
+            + "and only diverging deaths invalidate it.");
     }
 
     // (6) The tournament forks per candidate, so the session it was handed must be untouched —
@@ -811,9 +1467,25 @@ internal static class KernelRolloutScenarios
     /// fake truncation. Same construction as KernelEngineScenarios.ContinuationBoard.
     /// </summary>
     private static (Player[] Party, CombatState Combat) Board(string seed)
+        => Board(seed, Enumerable.Range(0, 4)
+            .Select(i => BotRegistry.CreateId(BotDifficulty.Pro, i, i)).ToArray());
+
+    /// <summary>
+    /// Four seats where the first is a REAL player's (non-bot, not handed over) and the rest are
+    /// synthetic bots — the shape every mixed-table gate is about.
+    /// </summary>
+    private static (Player[] Party, CombatState Combat) MixedBoard(string seed)
+        => Board(seed,
+        [
+            0x5EED_0000_0000_0001UL,
+            BotRegistry.CreateId(BotDifficulty.Pro, 1, 1),
+            BotRegistry.CreateId(BotDifficulty.Pro, 2, 2),
+            BotRegistry.CreateId(BotDifficulty.Pro, 3, 3),
+        ]);
+
+    private static (Player[] Party, CombatState Combat) Board(string seed, ulong[] ids)
     {
-        var party = Enumerable.Range(0, 4).Select(i =>
-            Player.CreateForNewRun<Deprived>(UnlockState.all, BotRegistry.CreateId(BotDifficulty.Pro, i, i))).ToArray();
+        var party = ids.Select(id => Player.CreateForNewRun<Deprived>(UnlockState.all, id)).ToArray();
         var combat = new CombatState(runState: RunState.CreateForTest(party, seed: seed));
         foreach (var p in party)
         {

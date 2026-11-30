@@ -158,7 +158,7 @@ internal static class CardRewardPrediction
 
         var blacklistSet = blacklist.ToHashSet();
         var possibleCards = options.GetPossibleCards(player).Except(blacklistSet);
-        var filteredCards = CardFactory.FilterForPlayerCount(player.RunState, possibleCards).ToArray();
+        var filteredCards = CardFactory.FilterForRun(player.RunState, possibleCards).ToArray();
         var selectedRarity = CardRarity.None;
 
         IEnumerable<CardModel> candidates;

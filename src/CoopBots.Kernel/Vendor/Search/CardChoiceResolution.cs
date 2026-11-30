@@ -221,8 +221,10 @@ internal static partial class CardChoiceSupport
             if (simulator.HasPendingChoice)
                 return false;
         }
-        original.MutablePreview.AfterTransformedFrom();
-        replacement.MutablePreview.AfterTransformedTo();
+        // Game 0.114 renamed the transform notifications and made them carry
+        // the counterpart card.
+        original.MutablePreview.AfterThisWasTransformedInto(replacement.MutablePreview);
+        replacement.MutablePreview.AfterThisWasTransformedFrom(original.MutablePreview);
         HookMirrors.AfterCardGeneratedForCombat(
             simulator,
             replacement,

@@ -92,6 +92,11 @@ internal static class AfterCardPlayedMirrors
         registry.Register<CalamityPower>(HandleCalamityPower);
         registry.Register<CurlUpPower>(HandleCurlUpPower);
         registry.Register<DevourLifePower>(HandleDevourLifePower);
+        // JugglingPower.AfterCardPlayed creates its copies after the third attack;
+        // BeforeCardPlayedMirrors.HandleJugglingPower already creates that clone
+        // at the third attack, so the after-played hook is compensated and must
+        // not run a second time.
+        registry.RegisterIgnored<JugglingPower>();
         registry.RegisterIgnored<EchoFormPower>();
         registry.Register<EnragePower>(HandleEnragePower);
         registry.Register<GalvanicPower>(HandleGalvanicPower);
@@ -488,7 +493,8 @@ internal static class AfterCardPlayedMirrors
     {
         if (context.PreviewCard.Owner == relic.Owner)
         {
-            var state = context.StateStore.Get(relic, () => new CounterPredictionState(relic._cardsPlayedThisTurn));
+            var state = context.StateStore.Get(relic, () => new CounterPredictionState(
+                CoopBots.Kernel.VelvetChokerCompat.GetCardsPlayedThisTurn(relic)));
             state.Value++;
         }
     }
@@ -879,7 +885,8 @@ internal static class AfterCardPlayedMirrors
     {
         if (context.Card.References(enchantment.Card) && context.MutablePreviewCard.Enchantment is Glam preview)
         {
-            preview._usedThisCombat = true;
+            // Game 0.114 Glam tracks its single use through Status alone; the
+            // old _usedThisCombat field no longer exists.
             preview._status = EnchantmentStatus.Disabled;
         }
     }

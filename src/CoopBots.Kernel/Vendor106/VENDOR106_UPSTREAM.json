@@ -1,0 +1,378 @@
+{
+  "repo": "https://github.com/Torch1230/CombatSolver",
+  "tag": "v1.0.6",
+  "commit": "b3398d8ed09972c25cbc25669f41ec18b0af94df",
+  "license": "MIT",
+  "namespace_from": "CombatSolver",
+  "namespace_to": "CoopBots.Kernel.Vendor106",
+  "vendored_roots": [
+    "src/HotKernel"
+  ],
+  "vendored_extra_files": [
+    "src/Engine/Common/PredictionUnsupportedException.cs",
+    "src/Prediction/IncompatibleGameplayModException.cs",
+    "src/Search/GrowthPolicy.cs",
+    "src/Search/GrowthSourceMirrors.cs",
+    "src/Search/GrowthOpportunityPolicy.cs",
+    "src/Search/StateFingerprint.cs"
+  ],
+  "generated_files": [
+    "KernelIdentity.cs"
+  ],
+  "not_vendored": {
+    "HotSearch": "compile closure reaches the shipped mod runtime; CoopBots keeps its own search",
+    "Runtime/Entry.cs": "replaced by the generated Entry identity shim"
+  },
+  "behaviour_patches": [
+    {
+      "path": "src/HotKernel/Import/HotRootBuilder.cs",
+      "description": "per-seat capture: BuildFromLive takes an explicit player"
+    },
+    {
+      "path": "src/Search/GrowthPolicy.cs",
+      "description": "per-seat capture: MadScience growth capacity reads the captured seat"
+    },
+    {
+      "path": "src/Search/GrowthOpportunityPolicy.cs",
+      "description": "per-seat capture: growth opportunity capture takes the captured seat"
+    }
+  ],
+  "files": [
+    {
+      "path": "src/HotKernel/Import/HotContinuationStamp.cs",
+      "source_sha256": "01fc82556259ccb77d691c62f823faac66751883e16bbbedf28c0df88ddfeab1",
+      "staged_sha256": "b5a06f13d447f7d30242426708c30b6a9cd693eb98a442976d64224c6d3bab83",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Import/HotImportSupport.cs",
+      "source_sha256": "6bdeb05802ee816c4ac225bbe442d2d8e0904ad3c512d81d60ad477479de42d0",
+      "staged_sha256": "52e693d4f63d4eeba87b200ffa9442e5a7ee2573ab00c4155bc0033f269e6d9d",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Import/HotRootBuilder.cs",
+      "source_sha256": "c033b84df4f0c94ff6ddc55e5cb47d6caca098edbf2a54ffac814f5e4f728f31",
+      "staged_sha256": "3f6142b3ab0cef29b81d65b70b1945553d7a27848a5c5556920d37127578945b",
+      "namespaces_rewritten": true,
+      "behaviour_patch": true
+    },
+    {
+      "path": "src/HotKernel/Import/VanillaRootGate.cs",
+      "source_sha256": "a74afbf1d0b25afec02f403c156fc32d90ae7ea08465c67a9fab037b8fc0e81d",
+      "staged_sha256": "4f4ee27ce58fd0c1ddd7f6b92cb5abb6e66ee4d638b1b2e2ebc826fd61713cba",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Cards.cs",
+      "source_sha256": "9c82fd94151d258c6c12c8f91e1c9e5935f8c53a491917a318232f47a1ec9fa7",
+      "staged_sha256": "d4518743092c778fd004003657d2b0ad419658e25ebe1fc59865ad6301dd60ee",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Monsters.cs",
+      "source_sha256": "d319fdb72193a970d4d0f1bb43a916076a815fb5fe9c1343950bfec3fe62093b",
+      "staged_sha256": "5386d70fb103d5ba6db4ca8bc0d57675bfa097e2284c49ead758607fb7e1cfac",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Potions.cs",
+      "source_sha256": "a18ba4196b286ec9fa7ccd7aa7175e77470f2ae8612184b01f1bcfcac0faae76",
+      "staged_sha256": "08a8298c0fe022f9d333d81b53f029fdad9286f4021a43910fd84a975ef4b211",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Powers.cs",
+      "source_sha256": "92a3d5ede9fa67c99b93b269aeeb0d057d8ce432ce81f122db616ef2f5c88021",
+      "staged_sha256": "f949e83de7620a7d877f0f18904cda8538251388f1804f7792a76a19cf79e78b",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCatalog.Relics.cs",
+      "source_sha256": "f3d6edb235eac2fbb7a74b0d291f78c60c1cd61891142f9d32b2ee45d23f59fc",
+      "staged_sha256": "931cca990ed39106bb4d992f26fc7dd3eb821d6b2ac98cbef5490f90dc536091",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotCombatRulesSnapshot.cs",
+      "source_sha256": "f0657aeccfe967fde535f1f4a18a7a256003b404fd27f9370b59ebd4e8f93cfb",
+      "staged_sha256": "bde4a02c7974a7cfaeb8e790860ce3dee2812c62e50eafb089510265bdb1a011",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotDefinitions.cs",
+      "source_sha256": "00657d832775324285fe8d7632bc380703279f7e2da7cba5c74ce5256242b6f4",
+      "staged_sha256": "f3c0e62afc9e9817902f2165ee75ab2067dc8222360f7311b2373c9e0e97cc85",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotEnums.cs",
+      "source_sha256": "5a383c54b1a0da6daabf9c4be575397d57485e2d7ae0982cacf7305d1d01cd63",
+      "staged_sha256": "de959c4c38288f386791d307a17b95346c77b5df66849964b5b09e7c89c087e2",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotHookMask.cs",
+      "source_sha256": "1d5a9ebe9c04e8d901ce95aa77539bbfe834f42d7a8f23c8a70926aa0f061d51",
+      "staged_sha256": "39fe9e4bb085881636dcd2ec8600579a24a6d5c3190b4d907c8b8fec2cd405b9",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Rules/HotRules.cs",
+      "source_sha256": "c23252ded9d2553e517125194f051ece4e62c45501ad4195fb1c1b6461972f77",
+      "staged_sha256": "fb7edacedc8f47972bf97da68697e128a17fbd937ad06168b37d33490e1358fa",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotFoolTarot.cs",
+      "source_sha256": "433b0650b1771a00e81b0bcf7b1cc3b3436994bbddfe1e71b3c57c31465d36c0",
+      "staged_sha256": "f5702ec72eee341e1c6eb391a3e4acb02d762c7d02f3a4f873beb6fb79e8d06b",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotMonsters.cs",
+      "source_sha256": "281a17f0e01b08dd79398cf7ed4eafa7829774e18357db700c8a56409d7d589f",
+      "staged_sha256": "1cee92d1afe42c2f0137cbb584f192dc4ef4fa9f084d95de690fc6119eb92187",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotPotions.cs",
+      "source_sha256": "5be7ccdbd82420db99b19859692792d4a5bfcdc829d8938bf25048808366814d",
+      "staged_sha256": "fed63ef5044ee442ae4636afa3970c89755e9634e3d68bfc1dd24ebb9cb88709",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotRegentNecro.cs",
+      "source_sha256": "91ea29572ce10b421c33cb1d75793b7148d5a3c80692582df2d1a435db5a4a5f",
+      "staged_sha256": "a9439ab6b06c26c031d8356e6ceaac8989c1030e5164ae4227358350a1fb25d6",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/Content/HotRelics.cs",
+      "source_sha256": "d141112f9c02de2691bdfbeeb376b4af5cb078c3eb9edd1d43ad9284b8c55e08",
+      "staged_sha256": "46ebde5d40932f32bbeeedbff1c6203a932ef85b696f7a756c25546edccab4e1",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Bytecode.cs",
+      "source_sha256": "de485900dc9d56fb0368c3a88f25ad195e8fc039f3594ace4a2eaf4c77b52b57",
+      "staged_sha256": "8a15536fb4db786589d0ee78b3cdcaefe14aaa48f80675c160f1781d2188b1e8",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.CardPlay.cs",
+      "source_sha256": "ef0a5e2b154253c9bb8ce0fac47a1d7c5c70bda097128682345597e60ffb23f9",
+      "staged_sha256": "752f12aca2c877371fd93c1c25b60c8261469a0f7cbd3677ae19764014c7a70e",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Cards.Core.cs",
+      "source_sha256": "c65fdae0dc0c38d7914f119f2d76251442f9b030225a2a2fb333be9949302eb1",
+      "staged_sha256": "9490c4dc5e45551064309ae62984858b40f0a6e5b2ff345fddc4dd682042c23a",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Choices.cs",
+      "source_sha256": "506654f6b8e3876e1c6346affb3b5c6c896a7c3340f98e7ce7faf34a362e7b68",
+      "staged_sha256": "31d9039e7fb21a2f238b64d53cbfd2160450816e2340cb3cf0e6ce16255fcb6c",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.cs",
+      "source_sha256": "e7bd02dd9c195f67b714e3a4b1f6741b4d73df26cca0f6fcf099e6fb964f7c07",
+      "staged_sha256": "bbf411c9bb88b5f4dcf0542d060871d632f3549e2fe951150a4ee88c99afd34a",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Damage.cs",
+      "source_sha256": "6088c1656eab73e48aae2b1d07c07b080c02f99250fcbdd4f8f060e4b5722341",
+      "staged_sha256": "cae40384851779b283922caea3ccf49006b53a7b2bb2410e7b929519dc4bb94a",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Monsters.cs",
+      "source_sha256": "8786ee4ccf99f2a0e9afdbff76b5eb6796426f135e20bdb5ba6fd825a444d768",
+      "staged_sha256": "0b0f935424a39d08200bc48460b454409f6bd848ba242742fcf029391a9dbc5e",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Orbs.cs",
+      "source_sha256": "84ce9d892dcc76efe446f621716150ad2dd255c28c5c23b28ab2c2f1e3feb37c",
+      "staged_sha256": "28fb5ab4cdc9207bab0037b989c6668d01692940c3e1c99cb6cb8df0599e203c",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Powers.cs",
+      "source_sha256": "b09fe846ea2cd1609788f9a80bd606421848dfa9b993c5918bd327ffa85f3ba3",
+      "staged_sha256": "932b689749ef4d75401a99d98c3c419578a08c0b1691198b974b27e5e6c8c69f",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCombatEngine.Turn.cs",
+      "source_sha256": "10d1e9aa88d480fb465f2404c17c87b2498dc2b9bc211c656599d8d41f3f8ffc",
+      "staged_sha256": "70dd913979290c6e070199956d6265331b4309ba3191d662e1f18513638e2e54",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotCostModifiers.cs",
+      "source_sha256": "bd58c5808c3ccaea653493cf6322bcaccfc7b43f2debe5d45a9702ed0a3910a7",
+      "staged_sha256": "71fbdf929d69283d5489fcb1da5518ec45436002f9367f53e16fdc363feec9a7",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotHookArgs.cs",
+      "source_sha256": "364f8971bae3642ca9c9520dceede315757590d52a9123447e0a9f8154e964fd",
+      "staged_sha256": "1f72df4368cfc98252b6eec23a44da5c3611e79947fe0e76b563e0d652980bc4",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotPiles.cs",
+      "source_sha256": "352f1256387d6395cd3b898de42f7e01bac290bc419256738e2e85bde84fcdf8",
+      "staged_sha256": "d6b1f085c935681a458313691da8af3874298b8afda5a9193cc56f01901573d8",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/Sim/HotRng.cs",
+      "source_sha256": "90068a4f1643bbad60639e05578cb9150754ba8571d3bb669fa32d8b0019b645",
+      "staged_sha256": "33a23b637124343ecf757481f5ee6618fa8458a5d38d0e58de2126cf16dae4dc",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/CombatHotState.cs",
+      "source_sha256": "b010860bd04314fc65819e1d5ac42135a95808c6b74298a6587d8eee82ed5bfe",
+      "staged_sha256": "255caeb452f183dfb0b07d2f3185fcfed6bb06316b1cb812961e2f2f34f25029",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/HotColdSidecar.cs",
+      "source_sha256": "bbd9c9cba1509b5fd51d0995222b641f9bd80b37efeabe4fb5b4fc71bdefe13c",
+      "staged_sha256": "a25d6d01c41e22c488498c2ad98433b7404678c433a88a7ebfe1d9221e873603",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/HotExecScratch.cs",
+      "source_sha256": "0d14ee450b419f6d4f454fd683fb3957e1a7340c681e804e0f5a89bdd326b06c",
+      "staged_sha256": "b96d6d05c1aca94ea02786cce7b947df972204a532b2e881520147a8930d42b3",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/HotHash.cs",
+      "source_sha256": "adabfc6a98eba38dfd7b4712551375c2426693a349f61b13f9cd3a1e68d19049",
+      "staged_sha256": "34afc1e7d1a60dda87462893a33729bda83293e45f1789dda73f932d483ed811",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/HotKeywords.cs",
+      "source_sha256": "b15dcc45de62746b96ee0466dd23736d0779dba4240bda9a4b8677a9fa4b84c8",
+      "staged_sha256": "7ddbc0d8aa230e716bc333ee25563fc020f37c1127730437947e3487bc5c482f",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/HotLimits.cs",
+      "source_sha256": "061450e8006fe83b0f3ab464a0d38486beff316f2a89609d06c95756f54a7444",
+      "staged_sha256": "4f6486c47eff9d91467d5457fbfe3995e4d7baa7677a087666394b41f9e876b8",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/HotStatePacker.cs",
+      "source_sha256": "2fe8a9b7f8135abe9cd52365dc16c4beab03793b81b9a854ac850479229429ed",
+      "staged_sha256": "22cc1434e17732d01e58e1c1f6a06e925ca0a25f7cfec5ce70a95171d49b3879",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/HotStructs.cs",
+      "source_sha256": "043e8e5817a95a5edc8e92004dc2f104ee0aac6e74ed5a3d624e80e9885fef41",
+      "staged_sha256": "bf5458e3b42fa9f44d7a2e8a26f957ba3e21df80c45795c5bafdfd7a60d7d7c8",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/HotKernel/State/PackedStateArena.cs",
+      "source_sha256": "ef38ab242e328ea4aa5d71c59cdfe975abdce88f3cb62a2dc550b97cfb3bedec",
+      "staged_sha256": "7558cb46a486e6b13e2bf4bc6aac73621eb860a1882f1a45944e19e9f1c0e6e1",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/Engine/Common/PredictionUnsupportedException.cs",
+      "source_sha256": "9b39dd990dc1ec885f87b40b756fdb5f65d7a75c8fe419a67751b0eb79ebbd72",
+      "staged_sha256": "0c789ed52ca8f4a58de1bd9954793cc48386542f176c8dcc627bd0921a419583",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/Prediction/IncompatibleGameplayModException.cs",
+      "source_sha256": "615615656f4ae6ecf1de042f9eec0c651ca557f68590c49037e0b80762763e1d",
+      "staged_sha256": "4032b0f08ac02db41a04fd300c3fa5ab7a7e8a9010be7279786e4e2b0359ccc7",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/Search/GrowthPolicy.cs",
+      "source_sha256": "7197fba0ed5ec43c6ce0b112538b67c090e65f2b052130fc238aae366dfb8978",
+      "staged_sha256": "d1c66e9da9c78419bef425f2d3a30322d0a97e113f61e5c6ab67c066f634ad83",
+      "namespaces_rewritten": true,
+      "behaviour_patch": true
+    },
+    {
+      "path": "src/Search/GrowthSourceMirrors.cs",
+      "source_sha256": "b76def0e244370f0fcdfd98c8a7e8b60791af4220d5103042182723addf245ad",
+      "staged_sha256": "3bc6806508f28c874490bc5974340d1b69b20cb1a6b0cbf739b73c4878f85b0e",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    },
+    {
+      "path": "src/Search/GrowthOpportunityPolicy.cs",
+      "source_sha256": "a8de9079fb094dc2f9703ba642ead3f478fec26979b68cb34ba68034055f5b93",
+      "staged_sha256": "265f7bb57c1183363010b89737e157ed4f553c06d9f5ea6846c3e09fbbe70146",
+      "namespaces_rewritten": true,
+      "behaviour_patch": true
+    },
+    {
+      "path": "src/Search/StateFingerprint.cs",
+      "source_sha256": "87911495005e7c3fbf7d76564141676187a984c5673ebae872e5cf10a8577c9c",
+      "staged_sha256": "79cf84ac2d6671d057ba8c3c6741b9ee8ae5028383b5539c052097cac382ebfc",
+      "namespaces_rewritten": true,
+      "behaviour_patch": false
+    }
+  ]
+}

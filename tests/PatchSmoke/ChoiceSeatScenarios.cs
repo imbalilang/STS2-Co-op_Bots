@@ -147,19 +147,19 @@ internal static class ChoiceSeatScenarios
         var table = new List<Player> { bot, seat };
 
         BotCardSelector.SyncForRun(table);
-        if (CardSelectCmd.Selector is not null)
+        if (TestSelectors.Current is not null)
             Fail("a table with an ordinary human must not have the machine-wide selector installed — "
                 + "it would answer that human's own choice and never sync it to the other peers.");
 
         AutoPilot.Set(seat.NetId, true);
         BotCardSelector.SyncForRun(table);
-        if (CardSelectCmd.Selector is null)
+        if (TestSelectors.Current is null)
             Fail("a table where every seat is driven still needs the selector for a handed-over seat's "
                 + "card reward (the reward body has no other seam).");
 
         AutoPilot.Set(seat.NetId, false);
         BotCardSelector.SyncForRun(table);
-        if (CardSelectCmd.Selector is not null)
+        if (TestSelectors.Current is not null)
             Fail("taking the seat back must remove the selector again, not leave it for the rest of the run.");
         AutoPilot.Clear();
 

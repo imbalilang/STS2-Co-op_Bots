@@ -170,7 +170,7 @@ internal static class IntentForecaster
             ("GlobeHead", "THUNDER_STRIKE" or "SHOCKING_SLAP" or "GALVANIC_BURST") or
             ("HauntedShip", "SWIPE_MOVE" or "STOMP_MOVE") or
             ("HunterKiller", "BITE_MOVE" or "PUNCTURE_MOVE") or
-            ("InfestedPrism", "JAB_MOVE" or "RADIATE_MOVE" or "WHIRLWIND_MOVE" or "PULSATE_MOVE") or
+            ("InfestedPrism", "JAB_MOVE" or "JAB_MOVE_2" or "WHIRLWIND_MOVE" or "PULSATE_MOVE") or
             ("Inklet", "JAB_MOVE" or "WHIRLWIND_MOVE" or "PIERCING_GAZE_MOVE") or
             ("KinFollower", "QUICK_SLASH_MOVE" or "BOOMERANG_MOVE") or
             ("KinPriest", "ORB_OF_FRAILTY_MOVE" or "ORB_OF_WEAKNESS_MOVE" or "BEAM_MOVE") or

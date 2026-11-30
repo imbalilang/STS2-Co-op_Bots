@@ -1,0 +1,245 @@
+"""Vendor the CombatSolver v1.0.6 HotKernel simulation core for CoopBots.
+
+This is the first stage of the 0.41 -> v1.0.6 engine migration. It deliberately
+vendors ONLY the closed simulation core:
+
+  * src/HotKernel/**                       (42 files, the simulation itself)
+  * src/Engine/Common/PredictionUnsupportedException.cs
+  * src/Prediction/IncompatibleGameplayModException.cs
+  * src/Search/GrowthPolicy.cs, GrowthSourceMirrors.cs,
+    GrowthOpportunityPolicy.cs, StateFingerprint.cs  (HotRootBuilder reads
+    MadScience growth capacity and growth-source fingerprints)
+
+HotSearch is NOT vendored. Its compile closure reaches into the shipped mod
+runtime (SearchProgressDisplayState, ReplanCause, bug-report upload policy and
+UI overlay types), so adopting upstream's search would mean vendoring the whole
+mod. CoopBots keeps its own 4-player team search and drives HotKernel directly
+through an adapter written outside Vendor106.
+
+Namespace isolation: every CombatSolver.* namespace is rewritten to
+CoopBots.Kernel.Vendor106.* so this tree can coexist with the 0.41 Vendor tree
+while the migration proceeds. Upstream's Entry.ModId dependency is replaced by
+a generated identity shim instead of pulling the mod entry point.
+
+The source checkout is pinned: the script refuses a different git HEAD. Output
+is deterministic (sorted file list, LF newlines) and every file's pre/post
+SHA-256 is recorded in VENDOR106_UPSTREAM.json. Unlike the 0.41 importer this
+stage applies only the per-seat capture patch set, with the same intent the
+0.41 pipeline used: the capture entry points take an explicit Player instead of
+LocalContext.GetMe, and MadScience growth reads that seat instead of
+combat.Players.Single(), so remote bot seats can be captured. Every other
+CoopBots-specific semantic belongs in the adapter, not in the fork.
+
+Usage:
+    python scripts/import-combatsolver-kernel-106.py
+    python scripts/import-combatsolver-kernel-106.py --source work/combatsolver-sync-v1.0.6 --output work/vendor-v1.0.6-staging
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+UPSTREAM_REPO = "https://github.com/Torch1230/CombatSolver"
+UPSTREAM_TAG = "v1.0.6"
+UPSTREAM_COMMIT = "b3398d8ed09972c25cbc25669f41ec18b0af94df"
+UPSTREAM_LICENSE = "MIT"
+
+EXTRA_FILES = [
+    "src/Engine/Common/PredictionUnsupportedException.cs",
+    "src/Prediction/IncompatibleGameplayModException.cs",
+    "src/Search/GrowthPolicy.cs",
+    "src/Search/GrowthSourceMirrors.cs",
+    "src/Search/GrowthOpportunityPolicy.cs",
+    "src/Search/StateFingerprint.cs",
+]
+
+# Per-seat capture is the one CoopBots semantic this stage must add. Upstream
+# captures LocalContext.GetMe(state), i.e. the local player only; CoopBots
+# simulates every seat, including remote bots, so the entry points take an
+# explicit player. Every anchor must occur exactly once (or the stated count),
+# otherwise the source changed and the patch must be re-reviewed.
+PATCHES = {
+    "src/HotKernel/Import/HotRootBuilder.cs": [
+        ("public static HotRootBundle BuildFromLive(CombatState state)",
+         "public static HotRootBundle BuildFromLive(CombatState state, Player? selectedPlayer = null)", 1),
+        ('Player player = LocalContext.GetMe(state)\n'
+         '            ?? throw new InvalidOperationException("找不到本地玩家。");',
+         'Player player = selectedPlayer ?? LocalContext.GetMe(state)\n'
+         '            ?? throw new InvalidOperationException("找不到本地玩家。");', 1),
+        ("int madScienceUpgradeCapacity = MadScienceGrowth.CaptureRemainingCapacity(state);",
+         "int madScienceUpgradeCapacity = MadScienceGrowth.CaptureRemainingCapacity(state, player);", 1),
+    ],
+    "src/Search/GrowthPolicy.cs": [
+        ("public static int CaptureRemainingCapacity(CombatState combat)",
+         "public static int CaptureRemainingCapacity(CombatState combat, MegaCrit.Sts2.Core.Entities.Players.Player selectedPlayer)", 1),
+        ("var player = combat.Players.Single();",
+         "var player = selectedPlayer;", 1),
+    ],
+    "src/Search/GrowthOpportunityPolicy.cs": [
+        ("public static GrowthOpportunityTargets Capture(CombatState state)",
+         "public static GrowthOpportunityTargets Capture(CombatState state, MegaCrit.Sts2.Core.Entities.Players.Player selectedPlayer)", 1),
+        ("int madScienceUpgradeCapacity = MadScienceGrowth.CaptureRemainingCapacity(state);",
+         "int madScienceUpgradeCapacity = MadScienceGrowth.CaptureRemainingCapacity(state, selectedPlayer);", 1),
+    ],
+}
+PATCH_NOTES = {
+    "src/HotKernel/Import/HotRootBuilder.cs": "per-seat capture: BuildFromLive takes an explicit player",
+    "src/Search/GrowthPolicy.cs": "per-seat capture: MadScience growth capacity reads the captured seat",
+    "src/Search/GrowthOpportunityPolicy.cs": "per-seat capture: growth opportunity capture takes the captured seat",
+}
+
+IDENTITY_SHIM = """\
+// Generated by scripts/import-combatsolver-kernel-106.py.
+// Upstream's engine reads Entry.ModId only to decide whether an unsupported
+// gameplay model belongs to a foreign mod. The vendored tree must not pull the
+// shipped CombatSolver mod entry point, so the identity is defined here.
+namespace CoopBots.Kernel.Vendor106;
+
+internal static class Entry
+{
+    public const string ModId = "CoopBots";
+}
+"""
+
+OLD_NS = "CombatSolver"
+NEW_NS = "CoopBots.Kernel.Vendor106"
+MANIFEST = "VENDOR106_UPSTREAM.json"
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def fail(message: str) -> None:
+    print("import-combatsolver-kernel-106: " + message, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def verify_checkout(source: Path) -> None:
+    git = shutil.which("git")
+    if git is None:
+        fail("git is required to verify the pinned source checkout")
+    try:
+        head = subprocess.run(
+            [git, "-C", str(source), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, OSError) as error:
+        fail(f"cannot read git HEAD of {source}: {error}")
+    if head != UPSTREAM_COMMIT:
+        fail(f"source HEAD is {head}, expected {UPSTREAM_COMMIT} ({UPSTREAM_TAG})")
+
+
+def rewrite(text: str) -> str:
+    if OLD_NS not in text:
+        return text
+    return (
+        text.replace(OLD_NS + ".", NEW_NS + ".")
+        .replace("namespace " + OLD_NS + ";", "namespace " + NEW_NS + ";")
+    )
+
+
+def patch(relative: str, text: str) -> str:
+    for old, new, expected in PATCHES.get(relative, []):
+        count = text.count(old)
+        if count != expected:
+            fail(
+                f"{relative}: anchor expected {expected} occurrence(s), found {count}: "
+                + repr(old.splitlines()[0])
+            )
+        text = text.replace(old, new)
+    return text
+
+
+def collect(source: Path) -> list[Path]:
+    hot_kernel = sorted((source / "src/HotKernel").rglob("*.cs"))
+    if not hot_kernel:
+        fail("no HotKernel sources found; is --source a CombatSolver checkout?")
+    files = hot_kernel + [source / relative for relative in EXTRA_FILES]
+    for path in files:
+        if not path.is_file():
+            fail(f"missing source file: {path}")
+    return files
+
+
+def main() -> None:
+    root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=root / "work/combatsolver-sync-v1.0.6")
+    parser.add_argument("--output", type=Path, default=root / "work/vendor-v1.0.6-staging")
+    args = parser.parse_args()
+
+    source = args.source.resolve()
+    output = args.output.resolve()
+    verify_checkout(source)
+
+    if output.exists():
+        if output == root or root not in output.parents:
+            fail(f"refusing to replace output outside the repository: {output}")
+        if any(output.iterdir()) and not (output / MANIFEST).is_file():
+            fail(f"refusing to replace {output}: it is not a previous v1.0.6 staging output")
+        shutil.rmtree(output)
+    output.mkdir(parents=True)
+
+    records = []
+    for path in collect(source):
+        relative = path.relative_to(source).as_posix()
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+        patched = patch(relative, text)
+        staged = rewrite(patched)
+        target = output / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(staged)
+        records.append({
+            "path": relative,
+            "source_sha256": sha256(raw),
+            "staged_sha256": sha256(staged.encode("utf-8")),
+            "namespaces_rewritten": staged != patched,
+            "behaviour_patch": relative in PATCH_NOTES,
+        })
+
+    recorded = {record["path"] for record in records}
+    missing = sorted(set(PATCH_NOTES) - recorded)
+    if missing:
+        fail(f"patch targets are not part of the vendored closure: {missing}")
+
+    shim_path = output / "KernelIdentity.cs"
+    with shim_path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(IDENTITY_SHIM)
+
+    manifest = {
+        "repo": UPSTREAM_REPO,
+        "tag": UPSTREAM_TAG,
+        "commit": UPSTREAM_COMMIT,
+        "license": UPSTREAM_LICENSE,
+        "namespace_from": OLD_NS,
+        "namespace_to": NEW_NS,
+        "vendored_roots": ["src/HotKernel"],
+        "vendored_extra_files": EXTRA_FILES,
+        "generated_files": ["KernelIdentity.cs"],
+        "not_vendored": {
+            "HotSearch": "compile closure reaches the shipped mod runtime; CoopBots keeps its own search",
+            "Runtime/Entry.cs": "replaced by the generated Entry identity shim",
+        },
+        "behaviour_patches": [
+            {"path": path, "description": note} for path, note in PATCH_NOTES.items()
+        ],
+        "files": records,
+    }
+    (output / MANIFEST).write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8", newline="\n",
+    )
+    print(f"import-combatsolver-kernel-106: {len(records)} files -> {output}")
+    print(f"  pinned {UPSTREAM_TAG} {UPSTREAM_COMMIT}")
+
+
+if __name__ == "__main__":
+    main()

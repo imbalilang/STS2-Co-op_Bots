@@ -4,7 +4,6 @@ using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
-using MegaCrit.Sts2.Core.Models.Singleton;
 using MegaCrit.Sts2.Core.ValueProps;
 using CoopBots.Kernel.Vendor.Engine.Common;
 using CoopBots.Kernel.Vendor.Engine.Common.Mirrors;

@@ -29,7 +29,7 @@
 
 **已切换 BotRuntime，preview.21 起随包发布。** `BotRuntime` 每帧调用 `KernelCombatPlanner.Poll` 作为主战斗决策；内核返回 `Fallback` 或遇到边界时，改走原 `TeamCombatPlanner` + `BotBrain` 回退路径。主项目通过 `ProjectReference` 引用内核，`ModEntry` 启动时用 `KernelAssemblyLoader` 加载同目录的 `CoopBots.Kernel.dll`，`build.ps1` 会把该 DLL 一并打包。
 
-由于内核编译期静态引用了 `STS2-RitsuLib`，运行时必须存在 RitsuLib；`mod_manifest.json` 已声明 `STS2-RitsuLib >= 0.5.20` 依赖。不随包分发 RitsuLib 或其他第三方二进制。
+由于内核编译期静态引用了 `STS2-RitsuLib`，运行时必须存在 RitsuLib；`mod_manifest.json` 已声明 `STS2-RitsuLib >= 0.6.16` 依赖。不随包分发 RitsuLib 或其他第三方二进制。
 
 新增测试通过证明引擎分支和团队动作搜索已运行，不代表卡牌/遗物已全部在实战中覆盖，也不代表 A10 胜率提高。已导入原跨回合求解源码，但新的团队搜索尚未接入敌方回合、多角色结束回合或长期战略评分。
 
@@ -54,7 +54,7 @@
   -p:EnableKernelTests=true -p:NuGetAudit=false
 ```
 
-RitsuLib 默认从相应 SteamLibrary 的 workshop/content/2868840/3747602295/lib/0.111.0 解析，其他安装位置通过 `-p:RitsuLibDir=...` 指定。无二进制再分发。实验项目目前以本地游戏 DLL + Publicizer 构建，未验证 macOS 路径及引用包构建。
+RitsuLib 默认从相应 SteamLibrary 的 workshop/content/2868840/3747602295/compat/0.114.0 解析，其他安装位置通过 `-p:RitsuLibDir=...` 指定。无二进制再分发。实验项目目前以本地游戏 DLL + Publicizer 构建，未验证 macOS 路径及引用包构建。
 
 ## 接入默认游戏决策前剩余工作
 

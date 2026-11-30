@@ -293,7 +293,14 @@ internal static class RelicPickupPrediction
             .OfType<RelicModel>()
             .Where(relic => relic.IsAllowedAtNeow(context.Player) && relic is not NeowsBones)
             .ToList();
-        context.Rng.Rewards.Shuffle(validRelics);
+        // Game 0.114 removed Rng.Shuffle<T>(IList<T>). The 0.111 implementation
+        // was a plain top-down Fisher-Yates on NextInt, so reimplement it here
+        // to keep the rewards RNG sequence identical.
+        for (int index = validRelics.Count - 1; index > 0; index--)
+        {
+            int swap = context.Rng.Rewards.NextInt(index + 1);
+            (validRelics[index], validRelics[swap]) = (validRelics[swap], validRelics[index]);
+        }
 
         var predictedRelics = validRelics.Take(relic.DynamicVars["Relics"].IntValue).ToList();
         var tips = predictedRelics.ToPredictionHoverTips().ToList();

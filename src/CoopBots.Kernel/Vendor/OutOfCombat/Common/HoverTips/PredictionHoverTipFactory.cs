@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization;
@@ -25,6 +26,27 @@ internal static class PredictionHoverTipFactory
     // which also throws the identity away. Consumers that need to *reason*
     // about what was predicted rather than display it read it back from here.
     private static readonly ConditionalWeakTable<IHoverTip, AbstractModel> PredictedModels = [];
+
+    // Game 0.114 made HoverTip.Id and HoverTip.IsInstanced get-only. The
+    // prediction tips still need their unique ids and the instanced marker:
+    // a canonical tip is matched by `Id == tip.Id && !IsInstanced`, and the
+    // id prefix keeps prediction text out of the discovered-model lookup.
+    // Write the same compiler-generated backing fields the old initializers
+    // targeted; a missing field throws instead of silently losing identity.
+    private static readonly FieldInfo HoverTipIdField = typeof(HoverTip)
+        .GetField("<Id>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)
+        ?? throw new MissingFieldException(typeof(HoverTip).FullName, "<Id>k__BackingField");
+    private static readonly FieldInfo HoverTipInstancedField = typeof(HoverTip)
+        .GetField("<IsInstanced>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)
+        ?? throw new MissingFieldException(typeof(HoverTip).FullName, "<IsInstanced>k__BackingField");
+
+    private static HoverTip MarkInstanced(HoverTip tip, string id)
+    {
+        object boxed = tip;
+        HoverTipIdField.SetValue(boxed, id);
+        HoverTipInstancedField.SetValue(boxed, true);
+        return (HoverTip)boxed;
+    }
 
     public static bool TryGetModel(IHoverTip tip, out AbstractModel model)
         => PredictedModels.TryGetValue(tip, out model!);
@@ -107,18 +129,12 @@ internal static class PredictionHoverTipFactory
         var description = ModLocalization.Text($"{key}.description");
         configureDescription?.Invoke(description);
 
-        var tip = new HoverTip(title, description)
-        {
-            Id = $"{HoverTipIdPrefix}:{key}",
-            IsInstanced = true
-        };
-        return tip;
+        return MarkInstanced(new HoverTip(title, description), $"{HoverTipIdPrefix}:{key}");
     }
 
     private static HoverTip FromModelHoverTip(HoverTip tip, AbstractModel? model = null)
     {
-        tip.Id = $"{Entry.ModId}:Prediction:{tip.Id}";
-        tip.IsInstanced = true;
+        tip = MarkInstanced(tip, $"{Entry.ModId}:Prediction:{tip.Id}");
         // Vanilla records hover tips with canonical models as discovered progress.
         // Prediction tips are informational only, so they must not reveal cards/relics/potions in the save.
         tip.CanonicalModel = null;

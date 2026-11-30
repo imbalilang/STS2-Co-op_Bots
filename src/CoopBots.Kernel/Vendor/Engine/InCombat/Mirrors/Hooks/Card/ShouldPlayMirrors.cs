@@ -87,7 +87,8 @@ internal static class ShouldPlayMirrors
     private static bool HandleVelvetChoker(VelvetChoker relic, ShouldPlayMirrorContext context)
     {
         return context.Card.Preview.Owner != relic.Owner ||
-            context.StateStore.Get(relic, static value => new CounterPredictionState(value._cardsPlayedThisTurn)).Value <
+            context.StateStore.Get(relic, static value => new CounterPredictionState(
+                CoopBots.Kernel.VelvetChokerCompat.GetCardsPlayedThisTurn(value))).Value <
             relic.DynamicVars.Cards.IntValue;
     }
 }

@@ -295,6 +295,7 @@ internal static class CooperativeScenarios
         MultiplayerCoverageAudit.Run();
         MultiplayerTriggerScenarios.Run();
         TabletEventScenarios.Run();
+        SlipperyBridgeScenarios.Run();
         ShopScenarios.Run();
         LastStandScenarios.Run();
         PotionValueScenarios.Run();
@@ -305,6 +306,7 @@ internal static class CooperativeScenarios
         MonsterHazardScenarios.Run();
         ImportedCardRelicScenarios.Run();
 #if KERNEL_TESTS
+        TurnStartChoiceContractScenarios.Run();
         KernelEngineScenarios.Run();
         KernelRolloutScenarios.Run();
         KernelTerminalScenarios.Run();

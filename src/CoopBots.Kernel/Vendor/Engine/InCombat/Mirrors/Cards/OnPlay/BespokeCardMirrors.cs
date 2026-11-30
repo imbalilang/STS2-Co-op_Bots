@@ -208,7 +208,7 @@ internal static class BespokeCardMirrors
     {
         bool allEnemies = GetPowerAmount<SeekingEdgePower>(context, card.Owner.Creature) > 0;
         var attack = DamageCmd.Attack(card.DynamicVars.Damage.BaseValue)
-            .WithHitCount(card.DynamicVars.Repeat.IntValue)
+            .WithHitCount(card.DynamicVars.HitCount.IntValue)
             .FromCard(card, context.CardPlay);
         if (allEnemies)
             attack.TargetingAllOpponents(context.CombatState);
