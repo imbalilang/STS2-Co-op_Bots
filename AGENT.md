@@ -81,12 +81,12 @@ git status --short               # 这是脏检出，先看清在制品
 
 ## 1. 项目速览
 
-**是什么**：杀戮尖塔 2 联机机器人 MOD。当前主目标与入口一致：固定预算下的全 Bot A10 50% 通关率及混合桌协作质量。现模拟内核基于 Combat Solver 0.41.0；0.50.1 与 2026-10-07 主分支已经隔离拉取，但仍不支持网络多人，本轮不直接替换 Vendor。借鉴其请求账本、职责边界与有界续搜，逐项保留本地多人语义并用原生差分验证。
+杀戮尖塔 2 联机机器人 MOD。目标是固定预算下的全 Bot A10 50% 通关率及混合桌协作质量。v0.114.0 使用 CombatSolver v1.0.6 的后台逐席搜索，多人规划器保留 v0.41.0 的本地适配。队友目标、真人行动期间的协作和阶段选牌由多人规划器处理。逐席求解、首步选择与提交规则见 [算法说明](docs/ALGORITHM.md)。
 
 | 项 | 值 |
 |---|---|
 | 技术栈 | C# / .NET 9 / Godot / Harmony |
-| 生产程序集 | `src/CoopBots`（壳）+ `src/CoopBots.Kernel`（引擎，`Vendor/` 里是 CombatSolver 源码） |
+| 生产程序集 | `src/CoopBots` 宿主、`src/CoopBots.Kernel` 多人模拟与适配、`src/CoopBots.CombatSolver106` 上游热搜索 |
 | 游戏 | `B:/SteamLibrary/steamapps/common/Slay the Spire 2/SlayTheSpire2.exe` |
 | 游戏数据 | `…/Slay the Spire 2/data_sts2_windows_x86_64` |
 | **mods 目录** | `…/Slay the Spire 2/mods/CoopBots` |
@@ -562,6 +562,7 @@ plan boundary drift (logged, not refused)             plan sentinel missing
 
 | 偏离 | 理由 | 来源 |
 |---|---|---|
+| v1.0.6 逐席后台求解并共享截止时间，主机核对实盘并比较各席首步。真人行动、队友目标、集火或阶段菜单转交多人规划器；即时菜单按动作编号与选牌席位同步。 | 上游热状态只有一个玩家，原生多人动作还需表达其他席位的收益、归属及异步执行次序。 | 2026-12-03 内核与兼容性更新；CombatSolver106Driver、BotRuntime.HotPlanner、BotChoicePlanSync；CombatSolver106SolveScenarios、KernelTouchPotionScenarios。 |
 | 真人仍行动时，混合桌每趟原生一回合比较 200ms、共享请求 400ms；实际新根重放通过的无药水后缀可直接提供首步，已证明活人死亡的后缀先与新候选比较；控制域改变清除旧候选。真人结束后及全托管桌保留原预算/整战比较，截断仍是估计。 | 上游没有多人真人连续输入调度；避免每次输入取消后必须完成高预算整战锦标赛才能首动，提交仍受当前请求、席位归属、牌/目标和完整状态合同约束。 | 用户2026-10-24明确要求修复混合桌反复重搜并使真人未结束时Bot及时穿插；KernelCombatPlanner.Responsiveness/Mixed与生产Poll回归。 |
 | 合成席位宝箱使用显式房主授权、房间/幕及原生前后状态绑定的跨端执行和幂等ACK；房主先执行原生奖励再广播，重连载入后态直接ACK；退出注销消息并隔离旧异步回调。本机托管真人非共享事件走原生本地广播；自动Ready握手不视为主动真人输入。 | 原生消息从真实发送者推导玩家，合成Bot没有客户端；所有端必须推进同一奖励RNG/金币且不能重复支付；原生前后态使未携带内存回执的重连快照也能去重。 | 用户2026-10-24混合桌修复授权；BotTreasureRewardSession、BotEventDriver、ExternalCombatInput；双端原生/选择合同回归，物理双客户端验收另记。 |
 | 贡献包首张关键牌获取优先：战士 JUGGERNAUT（势不可当），多人 FLANKING/KNOCKDOWN；奖励和永久加牌允许越过普通负收益门槛，商店在可负担删诅咒之后购买最低价首张关键牌。NIGHTMARE 恢复普通估值。 | 忠实合入贡献包实际 ID 与政策；DOMINATE（主宰）和 JUGGERNAUT 分开，原包中文误称不扩展到另一张牌。 | 用户2026-10-23明确要求合入 key-card-acquisition-20261022 包；KeyCardAcquisition、BuildValue、BotShopPlanner；来源及限制见 docs/COMMUNITY_PACKAGE_20261022.md。 |

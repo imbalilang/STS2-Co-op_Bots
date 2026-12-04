@@ -1281,6 +1281,7 @@ internal sealed partial class SimulatedCombatState
         ResetTurnCounter(ref _cardPlaySeriesStartedThisTurn, owner);
         ResetTurnCounter(ref _zeroCostAttackStartsThisTurn, owner);
         ResetTurnCounter(ref _attackPlayStartsThisTurn, owner);
+        ResetTurnCounter(ref _melodiesThisTurn, owner);
         ResetTurnCounter(ref _cardPlayStartsThisTurn, owner);
         ResetTurnCounter(ref _attackSkillStartsThisTurn, owner);
         if (owner.Player is { } ownerPlayer)
@@ -2138,6 +2139,7 @@ internal sealed partial class SimulatedCombatState
             _ = GetCardPlaySeriesStartedThisTurn(creature);
             _ = GetZeroCostAttackStartsThisTurn(creature);
             _ = GetAttackPlayStartsThisTurn(creature);
+            if (creature.Player is { } melodyOwner) _ = MelodyMask(melodyOwner);
             _ = GetCardPlayStartsThisTurn(creature);
             _ = GetAttackSkillStartsThisTurn(creature);
             _ = GetAttacksPlayedThisTurn(creature);
@@ -2322,6 +2324,7 @@ internal sealed partial class SimulatedCombatState
         AddCreatureIntMap(ref fingerprint, 'Q', _cardPlaySeriesStartedThisTurn);
         AddCreatureIntMap(ref fingerprint, 'q', _zeroCostAttackStartsThisTurn);
         AddCreatureIntMap(ref fingerprint, 'a', _attackPlayStartsThisTurn);
+        AddCreatureIntMap(ref fingerprint, 'M', _melodiesThisTurn);
         AddCreatureIntMap(ref fingerprint, 'J', _cardPlayStartsThisTurn);
         AddCreatureIntMap(ref fingerprint, 'N', _attackSkillStartsThisTurn);
         AddCreatureIntMap(ref fingerprint, 'k', _knowledgeDemonCurseCounters);

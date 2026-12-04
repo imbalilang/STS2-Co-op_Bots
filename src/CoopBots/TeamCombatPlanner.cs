@@ -276,6 +276,10 @@ internal static class TeamCombatPlanner
     internal static Decision? Choose(IReadOnlyList<Player> bots, IReadOnlyList<Player> party, uint? focus)
         => ChooseCore(bots, party, focus, null);
 
+    internal static Decision? OrderHotOpenings(IReadOnlyList<Player> bots, IReadOnlyList<Player> party,
+        uint? focus, IReadOnlySet<(CardModel Card, Creature? Target)> openings)
+        => Search(bots, party, focus, null, null, 0, openings: openings);
+
     internal static Decision? ChooseCore(IReadOnlyList<Player> bots, IReadOnlyList<Player> party, uint? focus, Player? firstActor)
         => Search(bots, party, focus, firstActor, null, 0);
 
@@ -284,14 +288,15 @@ internal static class TeamCombatPlanner
         => Search(bots, party, null, null, recipient, healing ? 0 : protection, healing ? protection : 0)?.AssistedPlayerSurvives == true;
 
     private static Decision? Search(IReadOnlyList<Player> bots, IReadOnlyList<Player> party, uint? focus,
-        Player? firstActor, Player? assistedPlayer, double assistedBlock, double assistedHealing = 0)
+        Player? firstActor, Player? assistedPlayer, double assistedBlock, double assistedHealing = 0,
+        IReadOnlySet<(CardModel Card, Creature? Target)>? openings = null)
     {
         var statistics = new SearchStatistics();
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var allocated = GC.GetAllocatedBytesForCurrentThread();
         try
         {
-            return SearchCore(bots, party, focus, firstActor, assistedPlayer, assistedBlock, assistedHealing, statistics);
+            return SearchCore(bots, party, focus, firstActor, assistedPlayer, assistedBlock, assistedHealing, statistics, openings);
         }
         finally
         {
@@ -307,7 +312,8 @@ internal static class TeamCombatPlanner
     }
 
     private static Decision? SearchCore(IReadOnlyList<Player> bots, IReadOnlyList<Player> party, uint? focus,
-        Player? firstActor, Player? assistedPlayer, double assistedBlock, double assistedHealing, SearchStatistics statistics)
+        Player? firstActor, Player? assistedPlayer, double assistedBlock, double assistedHealing, SearchStatistics statistics,
+        IReadOnlySet<(CardModel Card, Creature? Target)>? openings)
     {
         // Team safety is shared by all difficulty levels; individual fallback still honors difficulty.
         var geniusBots = bots.Where(p => p.Creature.IsAlive
@@ -353,7 +359,10 @@ internal static class TeamCombatPlanner
         var frontier = new List<PlanNode> { root };
         var finalists = new List<PlanNode>();
 
-        for (var depth = 0; depth < MaxDepth && frontier.Count > 0; depth++)
+        // HotSearch has already searched a complete continuation for each
+        // opening. Compare just their immediate party outcomes on the game thread.
+        var depthLimit = openings is null ? MaxDepth : 1;
+        for (var depth = 0; depth < depthLimit && frontier.Count > 0; depth++)
         {
             var expanded = new List<PlanNode>(frontier.Count * Math.Min(candidates.Count, 24));
             foreach (var node in frontier)
@@ -361,6 +370,7 @@ internal static class TeamCombatPlanner
             {
                 var candidate = candidates[candidateIndex];
                 if (depth == 0 && firstActor is not null && candidate.Player != firstActor) continue;
+                if (depth == 0 && openings is not null && !openings.Contains((candidate.Move.Card, candidate.Move.Target))) continue;
                 if (depth == 0 && !candidate.Move.Card.CanPlayTargeting(candidate.Move.Target)) continue;
                 if (candidate.Move.Target is { IsEnemy: true } target)
                 {

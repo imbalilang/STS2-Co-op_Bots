@@ -1,0 +1,40 @@
+{
+  "Engine/InCombat/Simulation/CombatPredictionState.cs": {
+    "base_sha256": "c96d485a751c8e58c62b51b74eea9642c8079c06a8aef9c1d41fa2a61e54eda2",
+    "changes": [
+      {
+        "old": "    public PredictedCard? FindCard(CardModel card)\n    {\n        return GetPlayerCombatState(card.Owner).FindCard(card);\n    }\n\n",
+        "new": "    public PredictedCard? FindCard(CardModel card)\n    {\n        var originalOwner = card.Owner;\n        var found = GetPlayerCombatState(originalOwner).FindCard(card);\n        if (found is not null) return found;\n        // Transferred cards preserve their physical Original identity. Only the\n        // branch preview changes owner, so resolve that identity across this party.\n        foreach (var player in CombatState.Players)\n        {\n            if (ReferenceEquals(player, originalOwner)) continue;\n            found = GetPlayerCombatState(player).FindCard(card);\n            if (found is not null) return found;\n        }\n        return null;\n    }\n\n"
+      }
+    ],
+    "target_sha256": "29861797ac83766ec67e7239fa9bdf84e733163b201e18a8cb006bfa464b4bef"
+  },
+  "Prediction/BranchMonsterAi.cs": {
+    "base_sha256": "4a47a95e8cb01c9a6d5894d14368219407c94ea72ab56acbfa243abdb3cd04a1",
+    "changes": [
+      {
+        "old": "            if (source.Current.Id == \"PONDER_MOVE\")\n            {\n                string nextId = knowledgeCounter < 3 ? \"CURSE_OF_KNOWLEDGE_MOVE\" : \"SLAP_MOVE\";\n                MoveState next = (MoveState)machine.States[nextId];\n                log.Add(next.Id);\n",
+        "new": "            if (source.Current.Id == \"PONDER_MOVE\")\n            {\n                string nextId = ResolveConditional(\n                    (ConditionalBranchState)machine.States[\"CurseOfKnowledgeBranch\"],\n                    source,\n                    combat,\n                    simulator);\n                MoveState next = (MoveState)machine.States[nextId];\n                log.Add(next.Id);\n"
+      },
+      {
+        "old": "        Creature owner = source.Monster.Creature;\n        string monster = owner.Monster?.GetType().Name ?? string.Empty;\n        if (monster == \"FrogKnight\" && branch.Id == \"HALF_HEALTH\")\n        {\n",
+        "new": "        Creature owner = source.Monster.Creature;\n        string monster = owner.Monster?.GetType().Name ?? string.Empty;\n        if (monster == \"KnowledgeDemon\" && branch.Id == \"CurseOfKnowledgeBranch\")\n            return source.KnowledgeDemonCurseCounter < 3 ? \"CURSE_OF_KNOWLEDGE_MOVE\" : \"SLAP_MOVE\";\n        if (monster == \"FrogKnight\" && branch.Id == \"HALF_HEALTH\")\n        {\n"
+      }
+    ],
+    "target_sha256": "76bdda78382c7fda24ca96727a9121055ebe19869ecd0ce907adbd6e94e143b6"
+  },
+  "Runtime/CombatRootSnapshot.cs": {
+    "base_sha256": "c01feec8d50e65a15bd2bc7f0aea3b1c835c43ba7f8f20c4ccfd1a9643b1e839",
+    "changes": [
+      {
+        "old": "    }\n\n    public static CombatRootSnapshot Capture(CombatState state)\n    {\n        if (!NGame.IsMainThread())\n",
+        "new": "    }\n\n    /// <summary>Captures for whichever player LocalContext reports.</summary>\n    public static CombatRootSnapshot Capture(CombatState state)\n        => Capture(state, LocalContext.GetMe(state)\n            ?? throw new InvalidOperationException(\"找不到本地玩家。\"));\n\n    /// <summary>\n    /// CoopBots patch: captures for a NAMED player. A four-seat branch has to be scored\n    /// from each seat's own view, and the perspective is fixed at capture time (the\n    /// constructor's playerIdentity), so one capture cannot serve another seat. Identical\n    /// to the patch applied to the vendored 0.33.9 copy.\n    /// </summary>\n    public static CombatRootSnapshot Capture(CombatState state, Player player)\n    {\n        if (!NGame.IsMainThread())\n"
+      },
+      {
+        "old": "        LiveCombatStamp liveBefore = LiveCombatStamp.FromContinuation(continuationBefore);\n\n        Player player = LocalContext.GetMe(state)\n            ?? throw new InvalidOperationException(\"找不到本地玩家。\");\n        PlayerCombatState playerState = player.PlayerCombatState\n            ?? throw new InvalidOperationException(\"玩家没有战斗状态。\");\n",
+        "new": "        LiveCombatStamp liveBefore = LiveCombatStamp.FromContinuation(continuationBefore);\n\n        PlayerCombatState playerState = player.PlayerCombatState\n            ?? throw new InvalidOperationException(\"玩家没有战斗状态。\");\n"
+      }
+    ],
+    "target_sha256": "85b635c1ba89c5c7733bf28f19358df4edfff0fdea74d0408b1e7f70d37164c7"
+  }
+}

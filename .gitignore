@@ -75,3 +75,7 @@ id_ed25519
 
 # Raw native run snapshots stay private; public functional fixtures use an explicit reviewed allowlist.
 *.run.json
+
+# The multiplayer kernel importer and its required patch set are source inputs.
+!/scripts/import-combatsolver-kernel-41.py
+!/scripts/kernel-p1-adaptations-41.json

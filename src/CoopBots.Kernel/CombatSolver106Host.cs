@@ -2,6 +2,7 @@ using System.Reflection;
 using CombatSolver;
 using CombatSolver.HotSearch;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Combat.History.Entries;
 using MegaCrit.Sts2.Core.Entities.Players;
 
 namespace CoopBots.Kernel;
@@ -9,10 +10,8 @@ namespace CoopBots.Kernel;
 /// <summary>
 /// Migration bridge to the vendored CombatSolver v1.0.6 library.
 ///
-/// This is the per-seat solve entry: capture one seat's root, build the
-/// production policy for that seat, and run upstream's search. It does not yet
-/// replace the 0.41 KernelSession decision path; the planner switch and the
-/// team-coordination layer are separate migration stages (route B).
+/// Capture roots and settings on the main thread. Only detached search inputs
+/// cross to the worker. Results are resolved against the live seat on adoption.
 ///
 /// The upstream library expects Entry.Logger to exist before policy capture
 /// (the diagnostic sink binds to its journal). Its [ModInitializer] is stripped
@@ -58,10 +57,8 @@ internal static class CombatSolver106Host
     {
         ArgumentNullException.ThrowIfNull(combat);
         ArgumentNullException.ThrowIfNull(seat);
-        EnsureLogger();
-        var (root, names, damage, policy) = BuildSolveInputs(
-            combat, seat, budgetMilliseconds, beamWidth, maxExpandedNodes, displayNames, battleDamage);
-        return HotSearchCoordinator.Solve(root, names, damage, policy, cancellationToken);
+        return Capture(combat, seat, beamWidth, maxExpandedNodes, displayNames, battleDamage)
+            .Solve(budgetMilliseconds, cancellationToken);
     }
 
     /// <summary>
@@ -81,42 +78,54 @@ internal static class CombatSolver106Host
     {
         ArgumentNullException.ThrowIfNull(combat);
         ArgumentNullException.ThrowIfNull(seat);
-        EnsureLogger();
-        var (root, names, damage, policy) = BuildSolveInputs(
-            combat, seat, budgetMilliseconds, beamWidth, maxExpandedNodes, displayNames, battleDamage);
-        return Task.Run(
-            () => HotSearchCoordinator.Solve(root, names, damage, policy, cancellationToken),
-            cancellationToken);
+        var inputs = Capture(combat, seat, beamWidth, maxExpandedNodes, displayNames, battleDamage);
+        return Task.Run(() => inputs.Solve(budgetMilliseconds, cancellationToken), cancellationToken);
     }
 
-    private static (CombatRootSnapshot Root, SolverDisplayNames Names,
-        BattleDamageSnapshot Damage, SearchPolicySnapshot Policy) BuildSolveInputs(
+    internal sealed record SeatInputs(CombatRootSnapshot Root, SolverDisplayNames Names,
+        BattleDamageSnapshot Damage, SearchPolicySnapshot Policy)
+    {
+        internal SolverResult Solve(int milliseconds, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var policy = Policy with { BudgetOverrideMilliseconds = Math.Max(1, milliseconds),
+                MaxCombatSolveSeconds = Math.Max(1, milliseconds / 1000.0) };
+            return HotSearchCoordinator.Solve(Root, Names, Damage, policy, cancellation);
+        }
+    }
+
+    internal static SeatInputs Capture(
         CombatState combat,
         Player seat,
-        int budgetMilliseconds,
-        int beamWidth,
-        int maxExpandedNodes,
-        SolverDisplayNames? displayNames,
-        BattleDamageSnapshot? battleDamage)
+        int beamWidth = 8,
+        int maxExpandedNodes = 1200,
+        SolverDisplayNames? displayNames = null,
+        BattleDamageSnapshot? battleDamage = null)
     {
+        EnsureLogger();
         var root = CombatRootSnapshot.Capture(combat, selectedPlayer: seat);
         var names = displayNames ?? SolverDisplayNames.Capture(combat, seat);
-        // Upstream's BattleDamageTracker tracks one local player for one fight.
-        // A per-seat solve starts from the captured root, so carried damage is
-        // zero unless the caller supplies its own seat-scoped accounting.
-        var damage = battleDamage ?? new BattleDamageSnapshot(0, 0, 0, Array.Empty<string>());
+        var damage = battleDamage ?? CaptureDamage(seat);
         var settings = SolverSettings.Capture();
         var policy = SolverController.CaptureSearchPolicy(
             settings, combat, includeTurnSetup: false, theftPolicy: null, selectedPlayer: seat) with
         {
             Profile = new SolverSearchProfile(
-                beamWidth, maxExpandedNodes, 6, 4, 6, Math.Max(500, budgetMilliseconds)),
+                beamWidth, maxExpandedNodes, 6, 4, 6, 1000),
             FixedBudget = true,
-            BudgetOverrideMilliseconds = Math.Max(250, budgetMilliseconds),
             MaxDegreeOfParallelism = 1,
             AdaptiveEscalationEnabled = false,
-            MaxCombatSolveSeconds = Math.Max(1.0, budgetMilliseconds / 1000.0),
         };
-        return (root, names, damage, policy);
+        return new(root, names, damage, policy);
+    }
+
+    private static BattleDamageSnapshot CaptureDamage(Player seat)
+    {
+        var history = CombatManager.Instance.History.Entries;
+        var lost = history.OfType<DamageReceivedEntry>().Where(entry => ReferenceEquals(entry.Receiver, seat.Creature))
+            .Sum(entry => Math.Max(0, entry.Result.UnblockedDamage));
+        var used = history.OfType<PotionUsedEntry>().Where(entry => ReferenceEquals(entry.Actor, seat.Creature))
+            .Select(entry => entry.Potion.Id.Entry).ToArray();
+        return new(lost, 0, used.Length, used);
     }
 }

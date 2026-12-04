@@ -17,6 +17,10 @@ flowchart LR
 
 宿主的 [`BotRuntime.cs`](../src/CoopBots/BotRuntime.cs) 和 [`KernelCombatPlanner.cs`](../src/CoopBots/KernelCombatPlanner.cs) 调度决策，[`KernelCombatCapture.cs`](../src/CoopBots/KernelCombatCapture.cs) 把实盘交给内核。游戏线程负责读实盘和部署动作；后台工作处理捕获后的模拟状态。
 
+在 v0.114.0 上，普通战斗首步由 `BotRuntime.HotPlanner.cs` 调用 `CombatSolver106Driver.Poll`。游戏线程逐席捕获快照，一个后台任务按剩余时间为各席求解。主机只比较可执行首步的即时队伍收益，每次出手后重新捕获。上游热状态只有一个角色槽位。真人仍在行动、队友目标、显式集火、低性能档或已记录的阶段选牌会使用下述多人规划器。环境变量 `COOPBOTS_CS106_DRIVER=0` 可对整场使用该规划器。
+
+即时选牌随原生动作编号和房间位置发送。客户端确认收到计划后房主才提交动作，各端按实体牌的状态键和出现序号匹配。药水记录使用者、槽位、目标及实际选牌人。回合开始的菜单由 `BotTurnStartChoiceSync` 维护。
+
 全 Bot 模式可搜索并部署跨回合的联合剧本。每步仍要对应原生可执行动作与实际状态，不能把一份预测胜利当成实盘已经获胜。搜索可以得到真实终局，也可以在预算或覆盖边界处截断；两者的证据类型不同。
 
 真人混合桌在真人仍行动时使用独立的首动预算：每趟最多 200ms、同根请求共 400ms，比较至原生一回合边界的有界后续；这是调度目标，原生原子动作与 JIT/GC 仍可能超时。真人已结算动作使旧请求失效，旧剧本先按完整状态复核；其后缀在实际新根重放通过后可直接提供首步，不必再完成整场锦标赛。已证明导致活人死亡的后缀仍参与短时比较，先尝试当前盘面的替代动作。截断仍是估计，旧胜利保证不能沿用。收回托管会清除旧控制域的剧本及候选，重放与提交都检查动作归属。真人结束后恢复原来的整战比较；Bot 的结束回合仍等待全部真人，普通卡牌可在真人牌之间执行。入口见 `KernelCombatPlanner.Responsiveness.cs`、`KernelCombatPlanner.Mixed.cs`。

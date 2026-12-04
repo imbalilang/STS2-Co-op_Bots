@@ -67,6 +67,7 @@ def collect(config, evidence, sdk_version=None):
                 props[prop.tag] = expand(prop.text or "")
     references = {game / "sts2.dll"}
     projects = ("src/CoopBots/CoopBots.csproj", "src/CoopBots.Kernel/CoopBots.Kernel.csproj",
+                "src/CoopBots.CombatSolver106/CoopBots.CombatSolver106.csproj",
                 "tests/PatchSmoke/PatchSmoke.csproj", "tests/TypeLoadCheck/TypeLoadCheck.csproj")
     for name in projects:
         project = root / name
@@ -93,14 +94,14 @@ def collect(config, evidence, sdk_version=None):
         if not folder.is_dir():
             raise RuntimeError("Selected toolchain missing: " + str(folder))
         tools.update(p for p in folder.rglob("*") if p.is_file())
-    publicizer = ET.parse(root / "src/CoopBots.Kernel/CoopBots.Kernel.csproj").getroot().find(
-        ".//PackageReference[@Include='Krafs.Publicizer']")
-    if publicizer is None:
-        raise RuntimeError("Actual publicizer reference missing")
-    package = root / "src/CoopBots.Kernel/.nuget/packages/krafs.publicizer" / expand(publicizer.get("Version", ""))
-    if not package.is_dir():
-        raise RuntimeError("Actual publicizer build package missing")
-    tools.update(p for p in package.rglob("*") if p.is_file())
+    for project_name in projects:
+        project = root / project_name
+        publicizer = ET.parse(project).find(".//PackageReference[@Include='Krafs.Publicizer']")
+        if publicizer is not None:
+            package = project.parent / ".nuget/packages/krafs.publicizer" / expand(publicizer.get("Version", ""))
+            if not package.is_dir():
+                raise RuntimeError("Actual publicizer build package missing: " + str(package))
+            tools.update(p for p in package.rglob("*") if p.is_file())
     rows = [{"path": p.relative_to(root).as_posix(), "sha256": sha(p)} for p in sorted(source)]
     for role, paths in (("reference", references), ("toolchain", tools)):
         rows.extend({"path": "@" + role + "/" + p.as_posix(), "actual_path": str(p),

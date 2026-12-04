@@ -1,4 +1,4 @@
-using CoopBots.Kernel.Vendor106.HotKernel;
+using CombatSolver.HotKernel;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;

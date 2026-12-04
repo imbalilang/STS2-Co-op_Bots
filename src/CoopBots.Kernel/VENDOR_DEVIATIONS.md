@@ -10,6 +10,14 @@
 由 `scripts/import-combatsolver-kernel-41.py` 从 `work/combatsolver-sync-latest/src`
 (该目录是 CombatSolver 仓库 `0e6cc2d release: prepare 0.41.0` 的检出) 生成。
 
+## 2026-12-03 · v0.114.0 的旋律与生产内核
+
+多人分支的 `CalculatedVarSpecRegistry` 通过 `kernel_game_0_114_melodies.py` 接入按角色与回合隔离的 Wah、Cho、Ki 标记。根状态读取原生 `CardPlayStartedEntry`，出牌时更新，推进新回合时清空。Fork、搜索指纹和续演核对都带上相同标记。对照使用原生 Harmonic Shield、双标签 ChoKi 和另一席的 WahBlast。
+
+生产 v1.0.6 和对应探针均引用 `CoopBots.CombatSolver106`。历史阶段的 `Vendor106/` 不再编入多人程序集。两个生产内核共用 v0.114.0 的 RitsuLib 引用路径。
+
+从 v0.41.0 标签 `0e6cc2d` 重导入时，先按 `UPSTREAM.json` 核对 669 个上游 C# 文件。最后的 `kernel-party-runtime-41.json` 恢复指定席位捕获、跨席转移后的实体牌查找和知识恶魔分支。导入器负责 419 个生成文件；局外预测及其他本地辅助文件单独维护。可用 `--source <上游仓库> --output <独立目录>/Vendor` 重现。
+
 ## 2026-11-29：游戏 v0.114.0 源层兼容（RitsuLib 0.6.16）
 
 游戏 v0.114.0（public-beta）相对 v0.111.0 改变了托管 API 与卡牌/怪物内容；0.41 的 Vendor 源码通过下列**导入管线模块**适配。0.41 的导入源 `work/combatsolver-sync-latest` 已不在工作树，因此这些模块以整文件前驱/目标 SHA-256 和唯一接缝对现有 Vendor 文本原位生成；它们已接入 `scripts/import-combatsolver-kernel-41.py`，未来有源时可重放。本记录不宣称端到端重导入等价。

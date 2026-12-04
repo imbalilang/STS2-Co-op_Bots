@@ -166,6 +166,14 @@ internal static class ConstructionParallelScenarios
             var decoded = new BotConstructionPerfMessage(); decoded.Deserialize(reader);
             if (decoded.Tier != message.Tier || decoded.Request != message.Request || decoded.Location != message.Location)
                 throw new Exception("Construction parallel: precision message round trip changed");
+            reader.Reset(writer.Buffer);
+            if (reader.ReadBool() || reader.ReadInt() != 3 || reader.Read<RunLocation>() != message.Location)
+                throw new Exception("Construction parallel: previous clients must decode the original precision reply");
+            // RED (handover bit omitted): "negotiated host handover must preserve precision and location".
+            message.HostHandedOver = true;
+            writer = new(); message.Serialize(writer); reader.Reset(writer.Buffer); decoded.Deserialize(reader);
+            if (!decoded.HostHandedOver || decoded.Tier != 3 || decoded.Location != message.Location)
+                throw new Exception("Construction parallel: negotiated host handover must preserve precision and location");
             Console.WriteLine("PASS: construction precision messages preserve tier and location and require the host.");
 
             KernelCombatPlanner.Perf = KernelCombatPlanner.TournamentPerf.High;

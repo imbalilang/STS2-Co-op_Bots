@@ -14,7 +14,8 @@ internal readonly record struct CombatSolver106ResolvedAction(
     int PotionSlot,
     string PotionId,
     bool HasChoices,
-    IReadOnlyList<PlanCardChoice>? PlanChoices);
+    IReadOnlyList<PlanCardChoice>? PlanChoices,
+    bool RequiresPhaseChoices);
 
 /// <summary>
 /// Resolves the next executable action of an upstream v1.0.6 plan against the
@@ -23,30 +24,33 @@ internal readonly record struct CombatSolver106ResolvedAction(
 /// actions may reference cards generated during the plan and are intentionally
 /// re-solved instead of pre-resolved.
 ///
-/// Choice menus are NOT translated into KernelChoice: the two engines encode
-/// choice card state keys differently (v1.0.6 FormatLiveChoiceCardKey vs the
-/// 0.41 Vendor key), so a translated token can never match. Menus must be
-/// answered by CombatSolver106ChoicePlan, which speaks the v1.0.6 key format.
+/// Immediate menus keep their v1.0.6 tokens. A move which crosses a planned
+/// phase menu needs the party solver's complete participant/round contract.
 /// </summary>
 internal static class CombatSolver106Plan
 {
-    internal static CombatSolver106ResolvedAction ResolveFirstAction(
-        CombatState combat, Player seat, SolverResult result)
+    internal static CombatSolver106ResolvedAction? ResolveFirstAction(
+        CombatState combat, Player seat, int capturedTurn, IReadOnlyList<PlanAction> actions)
     {
         ArgumentNullException.ThrowIfNull(combat);
         ArgumentNullException.ThrowIfNull(seat);
-        ArgumentNullException.ThrowIfNull(result);
-        var firstTurn = result.BestNode.Actions.Select(action => action.Turn).DefaultIfEmpty().Min();
-        var action = result.BestNode.Actions.FirstOrDefault(item => item.Turn == firstTurn)
-            ?? throw new InvalidOperationException("计划里没有任何动作。");
-        return Resolve(combat, seat, action);
+        ArgumentNullException.ThrowIfNull(actions);
+        // DeployCurrentTurn requests a new search on plan exhaustion. A
+        // bounded seat result may contain no action at all, even on turn one.
+        if (seat.PlayerCombatState?.TurnNumber != capturedTurn) return null;
+        var action = actions.FirstOrDefault(item => item.Turn == capturedTurn);
+        return action is null ? null : Resolve(combat, seat, action);
     }
 
-    private static CombatSolver106ResolvedAction Resolve(
+    internal static CombatSolver106ResolvedAction Resolve(
         CombatState combat, Player seat, PlanAction action)
     {
         var planChoices = action.GetActionChoicesInExecutionOrder();
         var hasChoices = planChoices.Count > 0;
+        var phaseChoices = action.TurnStartChoices is { Count: > 0 };
+        var target = action.TargetCombatId is { } id
+            ? combat.GetCreature(id) ?? throw new InvalidOperationException($"目标 {id} 已离开战斗。")
+            : null;
         switch (action.Kind)
         {
             case PlanActionKind.PlayCard:
@@ -56,17 +60,15 @@ internal static class CombatSolver106Plan
                 // Upstream's own deployment resolution: exact state key when
                 // present, otherwise card id + occurrence in the live hand.
                 var card = SolverController.FindCardForDeployment(hand, action);
-                return new(action.Kind, action.Turn, card,
-                    action.TargetCombatId is { } targetId ? combat.GetCreature(targetId) : null,
-                    -1, "", hasChoices, hasChoices ? planChoices : null);
+                return new(action.Kind, action.Turn, card, target,
+                    -1, "", hasChoices, hasChoices ? planChoices : null, phaseChoices);
             }
             case PlanActionKind.UsePotion:
-                return new(action.Kind, action.Turn, null,
-                    action.TargetCombatId is { } potionTargetId ? combat.GetCreature(potionTargetId) : null,
+                return new(action.Kind, action.Turn, null, target,
                     action.PotionSlot, action.PotionId, hasChoices,
-                    hasChoices ? planChoices : null);
+                    hasChoices ? planChoices : null, phaseChoices);
             case PlanActionKind.EndTurn:
-                return new(action.Kind, action.Turn, null, null, -1, "", hasChoices, null);
+                return new(action.Kind, action.Turn, null, null, -1, "", hasChoices, null, phaseChoices || hasChoices);
             default:
                 throw new InvalidOperationException("未知的计划动作类型：" + action.Kind);
         }

@@ -17,6 +17,7 @@
     <RestorePackagesPath>$(MSBuildThisFileDirectory).nuget/packages</RestorePackagesPath>
     <NoWarn>$(NoWarn);CS0436</NoWarn>
   </PropertyGroup>
+  <Import Project="../CoopBots.Kernel/KernelDependencies.props" />
   <ItemGroup>
     <Compile Include="Sources/**/*.cs" />
     <EmbeddedResource Include="Sources/src/UI/English.json" LogicalName="CombatSolver.UI.English.json" />

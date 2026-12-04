@@ -1,12 +1,13 @@
 # CoopBots third-party attribution
 
-## Current source snapshot (2026-10-13)
+## Current source snapshot (2026-12-03)
 
 The shipped decision engine is CombatSolver **v1.0.6** (HotKernel/HotSearch),
 vendored as `src/CoopBots.CombatSolver106/` and distributed as
 `CoopBots.CombatSolver106.dll`; its sources are pinned by
 `scripts/import-combatsolver-106-full.py`. The **0.41.0** import remains in
-`src/CoopBots.Kernel/UPSTREAM.json` as the opt-out/regression core; the 0.33.9
+`src/CoopBots.Kernel/UPSTREAM.json` as the multiplayer simulator for joint
+actions, interactive human turns and phase choices. The 0.33.9
 references below describe earlier imports. Local adaptations are recorded in
 `src/CoopBots.Kernel/INTEGRATION.md` and `VENDOR_DEVIATIONS.md`.
 Publishing CoopBots' source and contributor/Agent tooling does not relicense

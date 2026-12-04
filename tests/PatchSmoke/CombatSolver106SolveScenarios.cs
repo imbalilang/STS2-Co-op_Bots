@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Text.Json;
+using CoopBots.Kernel;
 using CombatSolver;
 using CombatSolver.HotSearch;
 using HarmonyLib;
@@ -111,13 +113,24 @@ internal static class CombatSolver106SolveScenarios
             $"PASS: host solved seat {ps[1].NetId}: actions={hostResult.BestNode.Actions.Count}, "
             + $"score={hostResult.BestNode.Score:F0}, projected_hp_lost={hostResult.ProjectedBattleHpLost}.");
 
-        var first = CoopBots.Kernel.CombatSolver106Plan.ResolveFirstAction(c, ps[0], result);
+        var first = CombatSolver106Plan.ResolveFirstAction(c, ps[0], result.StartTurnNumber,
+            result.BestNode.Actions) ?? throw new InvalidOperationException("Missing fixture opening for first seat.");
         Check(first.Kind == PlanActionKind.EndTurn || first.Card is not null || first.PotionId.Length > 0,
             "resolved plan action must carry a live card, potion or end-turn");
         if (first.Kind == PlanActionKind.PlayCard)
             Check(ps[0].PlayerCombatState!.Hand.Cards.Contains(first.Card!),
                 "resolved plan card must be in the live hand");
-        var remoteFirst = CoopBots.Kernel.CombatSolver106Plan.ResolveFirstAction(c, ps[1], hostResult);
+        var remoteFirst = CombatSolver106Plan.ResolveFirstAction(c, ps[1], hostResult.StartTurnNumber,
+            hostResult.BestNode.Actions) ?? throw new InvalidOperationException("Missing fixture opening for second seat.");
+        var turn = result.StartTurnNumber;
+        var end = new PlanAction(PlanActionKind.EndTurn, turn);
+        // RED on the four-seat opening: "System.InvalidOperationException: 计划里没有当前回合的动作。"
+        Check(CombatSolver106Plan.ResolveFirstAction(c, ps[0], turn, []) is null
+            && CombatSolver106Plan.ResolveFirstAction(c, ps[0], turn, [end with { Turn = turn + 1 }]) is null
+            && CombatSolver106Plan.ResolveFirstAction(c, ps[0], turn - 1, [end]) is null
+            && CombatSolver106Plan.ResolveFirstAction(c, ps[0], turn, [end])?.Kind == PlanActionKind.EndTurn,
+            "an exhausted or stale hot plan must yield to replanning and only an explicit current EndTurn may end a seat");
+        Console.WriteLine("PASS: exhausted and stale seat plans request replanning without an implicit end turn.");
         if (remoteFirst.Kind == PlanActionKind.PlayCard)
             Check(ps[1].PlayerCombatState!.Hand.Cards.Contains(remoteFirst.Card!),
                 "remote resolved plan card must be in the remote seat's hand");
@@ -125,21 +138,26 @@ internal static class CombatSolver106SolveScenarios
             $"PASS: resolved first actions local={first.Kind}:{first.Card?.Id.Entry ?? first.PotionId} "
             + $"remote={remoteFirst.Kind}:{remoteFirst.Card?.Id.Entry ?? remoteFirst.PotionId}.");
 
-        var decision = CoopBots.Kernel.CombatSolver106Driver.Choose(
-            c, new[] { ps[0], ps[1] }, budgetMilliseconds: 800, displayNames: names);
-        Check(decision is { } chosen
-            && ReferenceEquals(chosen.Player, ps[0])
-            && chosen.Card?.Id.Entry == "STRIKE_IRONCLAD",
-            "driver must prefer a concrete play from an eligible seat");
-        var remoteDecision = CoopBots.Kernel.CombatSolver106Driver.Choose(
-            c, new[] { ps[1] }, budgetMilliseconds: 800, displayNames: names);
-        Check(remoteDecision is { } remoteChosen
-            && ReferenceEquals(remoteChosen.Player, ps[1])
-            && remoteChosen.Card?.Id.Entry == "DEFEND_SILENT",
-            "driver must solve a remote-only seat");
-        Console.WriteLine(
-            $"PASS: driver chose {decision!.Value.Card!.Id.Entry} for {decision.Value.Player.NetId} "
-            + $"and {remoteDecision!.Value.Card!.Id.Entry} for {remoteDecision.Value.Player.NetId}.");
+        var driver = new CombatSolver106Driver();
+        IReadOnlyList<CombatSolver106Decision> Finish(Player[] seats, uint action = 1)
+        {
+            IReadOnlyList<CombatSolver106Decision>? moves = null;
+            Check(SpinWait.SpinUntil(() => (moves = driver.Poll(c, seats, action, 0, null, 1000, names)) is not null,
+                TimeSpan.FromSeconds(15)), "team search must finish");
+            return moves!;
+        }
+        Check(driver.Poll(c, ps, 1, 0, null, 1000, names) is null && driver.IsSearching,
+            "first poll must yield to the game before adopting a result");
+        var proposals = Finish(ps);
+        // RED (first-seat-only capture): "one team request must consider concrete plays from both seats".
+        Check(proposals.Count == 2 && proposals.Any(move => move.Player == ps[0] && move.Card?.Id.Entry == "STRIKE_IRONCLAD")
+            && proposals.Any(move => move.Player == ps[1] && move.Card?.Id.Entry == "DEFEND_SILENT"),
+            "one team request must consider concrete plays from both seats");
+        Check(driver.Poll(c, ps, 2, 0, null, 1000, names) is null, "changed board starts a new request");
+        var remoteDecision = Finish([ps[1]], 3);
+        Check(remoteDecision.Count == 1 && remoteDecision[0].Player == ps[1]
+            && remoteDecision[0].Card?.Id.Entry == "DEFEND_SILENT", "a retired request cannot move a former seat");
+        Console.WriteLine("PASS: production hot poll yields, orders multiple seats and retires obsolete requests.");
 
         var choicePlayer = ConstructionParallelScenarios.Fixture();
         var optionA = ConstructionParallelScenarios.Card("STRIKE_IRONCLAD", choicePlayer);
@@ -150,8 +168,13 @@ internal static class CombatSolver106SolveScenarios
         var options = new[] { optionA, optionB };
         var occurrenceChoice = new PlanCardChoice(PlanChoiceEffect.Exhaust, PileType.Hand,
             new[] { new PlanCardToken("STRIKE_IRONCLAD", optionB.CurrentUpgradeLevel, "", 0, 1, "Strike") });
-        var occurrenceResolved = CoopBots.Kernel.CombatSolver106ChoicePlan.Resolve(
-            occurrenceChoice, options, 1, 1);
+        IReadOnlyList<CardModel>? Select(PlanCardChoice choice, int min, int max)
+        {
+            var plan = CombatSolver106ChoicePlan.ToContract(choice, ps[1].NetId, "BURNING_PACT");
+            var wire = JsonSerializer.Deserialize<KernelChoice>(JsonSerializer.Serialize(plan))!;
+            return wire.ResolveMenu(ps[1].NetId, options, min, max, "BURNING_PACT");
+        }
+        var occurrenceResolved = Select(occurrenceChoice, 1, 1);
         Check(occurrenceResolved is { Count: 1 } && ReferenceEquals(occurrenceResolved[0], optionB),
             "choice plan must select the planned occurrence");
         var stateChoice = new PlanCardChoice(PlanChoiceEffect.Exhaust, PileType.Hand,
@@ -160,11 +183,15 @@ internal static class CombatSolver106SolveScenarios
                 new PlanCardToken("STRIKE_IRONCLAD", optionB.CurrentUpgradeLevel,
                     CardChoiceSupport.ChoiceCardKey(optionB), 0, 0, "Strike"),
             });
-        var stateResolved = CoopBots.Kernel.CombatSolver106ChoicePlan.Resolve(stateChoice, options, 1, 1);
+        var stateResolved = Select(stateChoice, 1, 1);
         Check(stateResolved is { Count: 1 } && ReferenceEquals(stateResolved[0], optionB),
             "choice plan must prefer the planned state key");
-        Check(CoopBots.Kernel.CombatSolver106ChoicePlan.Resolve(occurrenceChoice, options, 2, 2) is null,
+        Check(Select(occurrenceChoice, 2, 2) is null,
             "choice plan must reject a bounds mismatch");
+        var duplicate = occurrenceChoice with { Cards = [occurrenceChoice.Cards[0], occurrenceChoice.Cards[0]] };
+        // RED: CombatSolver106 solve: one physical card cannot fill two slots in a planned menu
+        Check(Select(duplicate, 2, 2) is null,
+            "one physical card cannot fill two slots in a planned menu");
         Console.WriteLine("PASS: choice plan maps planned tokens onto the live menu options.");
 
         var asyncTask = CoopBots.Kernel.CombatSolver106Host.BeginSolveSeat(
@@ -177,6 +204,45 @@ internal static class CombatSolver106SolveScenarios
         Console.WriteLine(
             $"PASS: async solve finished seat {ps[1].NetId}: "
             + $"actions={asyncTask.Result.BestNode.Actions.Count}.");
+
+        CheckMelodyRound(c, ps[0], ps[1]);
+    }
+
+    private static void CheckMelodyRound(CombatState combat, Player owner, Player ally)
+    {
+        var history = CombatManager.Instance.History;
+        var entries = (System.Collections.IList)AccessTools.Field(history.GetType(), "_entries").GetValue(history)!;
+        var originalCount = entries.Count;
+        try
+        {
+            var shield = combat.CreateCard<HarmonicShield>(owner);
+            owner.PlayerCombatState!.Hand.AddInternal(shield);
+            void Start(CardModel card) => history.CardPlayStarted(combat, new CardPlay {
+                Card = card, Player = card.Owner, Target = null, ResultPile = PileType.Discard,
+                Resources = new() { EnergySpent = 0, EnergyValue = 0, StarsSpent = 0, StarValue = 0 },
+                IsAutoPlay = false, PlayIndex = 0, PlayCount = 1 });
+            Start(combat.CreateCard<ChoKi>(owner));
+            Start(combat.CreateCard<WahBlast>(ally));
+            var root = KernelSession.Capture(combat);
+            decimal Shield(KernelSession branch)
+            {
+                var card = branch.Simulator.State.FindCard(shield)!;
+                Check(CoopBots.Kernel.Vendor.CalculatedVarSpecRegistry.TryCalculate(
+                    card.Preview.DynamicVars.CalculatedBlock, branch.Simulator, card, null, out var block),
+                    "Harmonic Shield must have a branch-local calculated block");
+                return block;
+            }
+            var baseBlock = shield.DynamicVars.CalculationBase.BaseValue;
+            var native = baseBlock + shield.DynamicVars["CalculationExtra"].BaseValue
+                * MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodiesThisTurn(owner);
+            var next = root.Fork();
+            ((CoopBots.Kernel.Vendor.SimulatedCombatState)next.Simulator.State.CombatState).BeginSideTurn(owner.Creature);
+            // RED: CombatSolver106 solve: Harmonic Shield must forget prior-turn melodies in the advanced fork only
+            Check(Shield(root) == native && native > baseBlock && Shield(next) == baseBlock,
+                "Harmonic Shield must forget prior-turn melodies in the advanced fork only");
+            Console.WriteLine("PASS: party projection matches native melody ownership and resets the next turn independently.");
+        }
+        finally { while (entries.Count > originalCount) entries.RemoveAt(entries.Count - 1); }
     }
 
     private static SolverDisplayNames EmptyDisplayNames()

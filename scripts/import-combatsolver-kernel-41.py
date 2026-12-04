@@ -24,16 +24,41 @@ from kernel_game_0_114_hitcount_adaptations import apply_game_0_114_hitcount_ada
 from kernel_game_0_114_calculated_var_adaptations import apply_game_0_114_calculated_var_adaptations
 from kernel_game_0_114_enemy_side_skip import apply_game_0_114_enemy_side_skip
 from kernel_game_0_114_juggling_compensation import apply_game_0_114_juggling_compensation
+from kernel_game_0_114_melodies import apply_game_0_114_melodies
 import hashlib, json, argparse
 root=Path(__file__).resolve().parents[1]
-source=root/'work/combatsolver-sync-latest/src'
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--source', type=Path, default=root/'work/combatsolver-sync-latest',
+                    help='CombatSolver v0.41.0 checkout or unpacked source archive')
 parser.add_argument('--output', type=Path, default=root/'src/CoopBots.Kernel/Vendor')
 parser.add_argument('--skip-patches', action='store_true')
 args = parser.parse_args()
+source = args.source.resolve()/'src'
 dest = args.output
 patch_path = root/'scripts/kernel-p1-adaptations-41.json'
-patches = {} if args.skip_patches or not patch_path.exists() else json.loads(patch_path.read_text(encoding='utf-8'))
+patches = {} if args.skip_patches else json.loads(patch_path.read_text(encoding='utf-8'))
+party_runtime = json.loads((root/'scripts/kernel-party-runtime-41.json').read_text(encoding='utf-8'))
+provenance_path = root/'src/CoopBots.Kernel/UPSTREAM.json'
+provenance = json.loads(provenance_path.read_text(encoding='utf-8'))
+expected = {entry['path']: entry['upstream_sha256'] for entry in provenance['files']}
+actual = {path.relative_to(source).as_posix(): hashlib.sha256(
+    path.read_bytes().replace(b'\r\n', b'\n')).hexdigest() for path in source.rglob('*.cs')}
+if actual != expected:
+    differences = sorted(key for key in actual.keys() | expected.keys() if actual.get(key) != expected.get(key))
+    parser.error(f"Expected upstream {provenance['tag']} ({provenance['commit']}); changed files: {differences[:8]}")
+
+def apply_party_runtime(relative, text):
+    """Keep named-seat capture, transferred card identity and the Knowledge Demon branch."""
+    patch = party_runtime.get(relative)
+    if patch is None: return text
+    if hashlib.sha256(text.encode()).hexdigest() != patch['base_sha256']:
+        raise ValueError('Party adapter predecessor changed: ' + relative)
+    for change in patch['changes']:
+        if text.count(change['old']) != 1: raise ValueError('Party adapter seam changed: ' + relative)
+        text = text.replace(change['old'], change['new'], 1)
+    if hashlib.sha256(text.encode()).hexdigest() != patch['target_sha256']:
+        raise ValueError('Party adapter target changed: ' + relative)
+    return text
 
 def apply_the_ball_growth(relative, text):
     """Current-DLL paid TheBall growth. Exact 0.41 adapted base/seam/target."""
@@ -570,7 +595,6 @@ def preserve_verified_registry_fixes(text):
         text = text.replace(anchor, replacement)
     return text
 
-manifest=[]
 for path in sorted(files):
     relative=path.relative_to(source)
     text=path.read_text(encoding='utf-8-sig')
@@ -683,15 +707,16 @@ for path in sorted(files):
     adapted = apply_game_0_114_calculated_var_adaptations(relative.as_posix(), adapted)
     adapted = apply_game_0_114_enemy_side_skip(relative.as_posix(), adapted)
     adapted = apply_game_0_114_juggling_compensation(relative.as_posix(), adapted)
+    adapted = apply_game_0_114_melodies(relative.as_posix(), adapted)
+    adapted = apply_party_runtime(relative.as_posix(), adapted)
     target=dest/relative; target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(adapted,encoding='utf-8')
-    manifest.append({'path':relative.as_posix(),'upstream_sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
-manifest.extend(write_power_fork_support(dest))
-manifest.extend(write_szg_party_support(dest))
+write_power_fork_support(dest)
+write_szg_party_support(dest)
 sessions=source/'Runtime/SolverControllerSessions.cs'
 session_text=sessions.read_text(encoding='utf-8-sig')
 progress=session_text[session_text.index('internal sealed class SearchProgressDisplayState'):session_text.index('internal sealed class SolverCombatSession')]
 (dest/'Runtime/SearchProgressDisplayState.cs').write_text('namespace CoopBots.Kernel.Vendor;\n'+progress,encoding='utf-8')
-manifest.append({'path':'Runtime/SearchProgressDisplayState.cs','upstream':'Runtime/SolverControllerSessions.cs:SearchProgressDisplayState','upstream_sha256':hashlib.sha256(sessions.read_bytes()).hexdigest()})
-(dest.parent/'UPSTREAM.json').write_text(json.dumps({'source':'CombatSolver 0.33.9','namespace':'CoopBots.Kernel.Vendor','files':manifest},indent=2),encoding='utf-8')
+if (dest.parent/'UPSTREAM.json').resolve() != provenance_path.resolve():
+    (dest.parent/'UPSTREAM.json').write_bytes(provenance_path.read_bytes())
 print(f'Imported {len(files)} source files; no upstream startup/UI/test runner.')

@@ -35,14 +35,17 @@ namespace CoopBots;
 public static class AutoPilot
 {
     private static readonly HashSet<ulong> Seats = new();
+    private static ulong? mirroredHost;
+
+    internal static void ObserveHostSeat(ulong? id) => mirroredHost = id;
 
     /// <summary>Does the bot logic answer for this seat?</summary>
-    public static bool Drives(ulong netId) => BotRegistry.IsBot(netId) || Seats.Contains(netId);
+    public static bool Drives(ulong netId) => BotRegistry.IsBot(netId) || IsAutopiloted(netId);
 
     /// <summary>A real player's seat that has been handed over, as opposed to a
     /// synthetic bot. The two are distinguished anywhere the difference is visible
     /// — display names, the lobby roster, and "is there a human here at all".</summary>
-    public static bool IsAutopiloted(ulong netId) => !BotRegistry.IsBot(netId) && Seats.Contains(netId);
+    public static bool IsAutopiloted(ulong netId) => !BotRegistry.IsBot(netId) && (Seats.Contains(netId) || mirroredHost == netId);
 
     public static IReadOnlyCollection<ulong> HandedOver => Seats;
 
@@ -60,7 +63,7 @@ public static class AutoPilot
         else Seats.Remove(netId);
     }
 
-    public static void Clear() => Seats.Clear();
+    public static void Clear() { Seats.Clear(); mirroredHost = null; }
 
     /// <summary>A seat label for logs and callouts. Bots keep their tier name; a
     /// handed-over seat names the player instead, so a log never shows a human's

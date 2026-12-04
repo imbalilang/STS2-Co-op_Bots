@@ -4,7 +4,17 @@
 
 Configurable AI teammates for Slay the Spire 2's official multiplayer lobbies. Contributions from developers and coding agents are welcome; start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 最新更新 / Latest：0.41.0（2026-11-30）
+## 最新更新 / Latest：0.41.1（2026-12-04）
+
+适配游戏 **v0.114.0** 和 **RitsuLib 0.6.16**。CombatSolver **v1.0.6** 在后台为可行动的 Bot 席位求解，共享一次思考预算。主机比较各席首步，提交前会核对盘面、目标和席位归属。
+
+- 真人仍在行动、显式集火、队友牌及需要跨回合选牌的动作会交给多人规划器。低性能档沿用分帧计算。
+- 带菜单的牌和药水使用原生动作编号同步选择。较慢的客户端能分别应答先后到达的菜单，同名卡牌按实际选中的实例结算。
+- 修正多人模拟对旋律的计算。Harmonic Shield 与 Rhythm Strike 只计算当前角色本回合奏过的不同旋律。
+
+本次候选通过 918 项完整回归。Steam A10 四 Bot 实测中，四个席位均实际出牌并推进到第 4 层。实测使用一台客户端，两台物理客户端交接和整塔通关率尚待验证。[完整变更](CHANGELOG.md)
+
+## 上次迁移记录：0.41.0（2026-11-30）
 
 - 兼容游戏 **v0.114.0**（public-beta）与 **RitsuLib 0.6.16**。
 - 战斗内核迁移到 **CombatSolver v1.0.6**：完整 HotKernel/HotSearch 库以独立程序集 `CoopBots.CombatSolver106.dll` 随包分发，默认按席位捕获与求解；旧 0.41 内核保留为 `COOPBOTS_CS106_DRIVER=0` 回退。

@@ -142,7 +142,7 @@ internal static class CalculatedVarSpecRegistry
                 candidate.Preview.CanonicalStarCost >= 0 || candidate.Preview.HasStarCostX),
             AshenStrike => playerState.ExhaustPile.Cards.Count,
             Anguish => CountGeneratedSadness(simulator, model.Owner),
-            HarmonicShield or RhythmStrike => MelodiesThisTurn(simulator, model.Owner),
+            HarmonicShield or RhythmStrike => combat.MelodyCount(model.Owner),
             MyShinies => (decimal)model.Owner.Gold / model.DynamicVars.Gold.BaseValue,
             TheTower => model.Owner.RunState.TotalFloor,
             WahSymphony => playerState.AllCards.Count(candidate =>
@@ -164,20 +164,6 @@ internal static class CalculatedVarSpecRegistry
                .Count(entry => entry.Creator == player && entry.Card is Sadness)
            + simulator.History.OfType<CombatPredictionCardGeneratedEntry>()
                .Count(entry => entry.Creator == player && entry.Card.Original is Sadness);
-
-    private static int MelodiesThisTurn(CombatPredictionSimulator simulator, Player player)
-    {
-        return (Played(CardTag.Wah) ? 1 : 0) + (Played(CardTag.Cho) ? 1 : 0) + (Played(CardTag.Ki) ? 1 : 0);
-
-        bool Played(CardTag tag)
-            => CombatManager.Instance.History.CardPlaysStarted.Any(entry =>
-                   entry.HappenedThisTurn(player.Creature.CombatState)
-                   && entry.CardPlay.Player == player
-                   && entry.CardPlay.Card.Tags.Contains(tag))
-               || simulator.History.OfType<CombatPredictionCardPlayStartedEntry>().Any(entry =>
-                   entry.CardPlay.Player == player
-                   && entry.CardPlay.Card.Tags.Contains(tag));
-    }
 
     private static int CountGeneratedCards(CombatPredictionSimulator simulator, Player player)
         => CombatManager.Instance.History.Entries.OfType<CardGeneratedEntry>().Count(entry => entry.Creator == player)

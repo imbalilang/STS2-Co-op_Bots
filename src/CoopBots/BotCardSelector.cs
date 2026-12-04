@@ -28,53 +28,7 @@ namespace CoopBots;
 /// </summary>
 internal sealed class BotCardSelector : ICardSelector
 {
-    private static IDisposable? _scope;
-
-    /// <summary>
-    /// The one entry point. Called EVERY TICK with the run's players, because a seat can
-    /// be handed over or taken back at any moment, and the answer is a property of the
-    /// whole table rather than of any one seat.
-    ///
-    /// INSTALL ONLY WHEN EVERY SEAT ON THIS MACHINE IS DRIVEN. The game consults
-    /// <c>CardSelectCmd.Selector</c> BEFORE it asks who is choosing — see the decompiled
-    /// `FromChooseACardScreen`: `if (Selector != null) { … } else { … ShouldSelectLocalCard(player) …
-    /// WaitForRemoteChoice … }`. So while a selector is installed it answers for EVERY
-    /// player this machine resolves a choice for, not only the driven seats. On a mixed
-    /// table (a human still playing, another seat handed over) that silently takes a
-    /// human's potion / Survivor / event choice with the bot's brain — their screen never
-    /// opens — and skips `PlayerChoiceSynchronizer.SyncLocalChoice` for it, so the other
-    /// peers keep waiting for a choice message that is never sent. Every other seam in
-    /// this mod is per seat (`AutoPilot.Drives` in the CardSelectCmd prefixes, the relic
-    /// patch and the remote-choice patch); this is the only one that cannot decline per
-    /// seat, so it has to be scoped at install time instead.
-    ///
-    /// Card rewards use their native asynchronous screen/remote choice seams,
-    /// including handed-over seats on a mixed human/bot table.
-    /// </summary>
-    public static void SyncForRun(IReadOnlyList<Player>? players)
-    {
-        var everySeatDriven = players is { Count: > 0 } && players.All(player => AutoPilot.Drives(player.NetId));
-        if (everySeatDriven) EnsureInstalled();
-        else Uninstall();
-    }
-
-    /// <summary>Idempotent, and safe to call every frame. Game 0.114 moved the
-    /// selector stacks onto <see cref="CardSelectorStack"/> with one stack per
-    /// player; <c>SetTestSelector</c> is the global fallback that <c>CardReward</c>
-    /// reads when a seat has no per-player selector. That is the same non-local
-    /// reach the old global <c>CardSelectCmd.PushSelector</c> had.</summary>
-    private static void EnsureInstalled()
-    {
-        if (_scope is not null) return;
-        try { _scope = CardSelectorStack.SetTestSelector(new BotCardSelector()); }
-        catch (Exception error) { Log.Warn($"CoopBots could not install the card selector: {error.GetBaseException().Message}"); }
-    }
-
-    private static void Uninstall()
-    {
-        _scope?.Dispose();
-        _scope = null;
-    }
+    internal static readonly BotCardSelector Instance = new();
 
     public async Task<IEnumerable<CardModel>> GetSelectedCards(IEnumerable<CardModel> options, int minSelect, int maxSelect)
     {
@@ -90,7 +44,8 @@ internal sealed class BotCardSelector : ICardSelector
         // empty answer as a real option only then.
         var maySkip = minSelect == 0;
         if (MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress)
-            return BotBrain.SelectCards(player, cards, minSelect, maxSelect, "CardSelector", maySkip).ToList();
+            return BotChoicePlanSync.Select(player, cards, minSelect, maxSelect)
+                ?? BotBrain.SelectCards(player, cards, minSelect, maxSelect, "CardSelector", maySkip).ToList();
         return await Building.ConstructionDecision.RunAsync(player,
             () => BotBrain.SelectCards(player, cards, minSelect, maxSelect, "CardSelector", maySkip).ToList(),
             () => { if (!AutoPilot.Drives(player.NetId)) throw new OperationCanceledException(); return Building.ConstructionDecision.Cards(cards); });
@@ -118,6 +73,27 @@ internal sealed class BotCardSelector : ICardSelector
         if (decision.Index < 0 || decision.Index >= cards.Count)
             return default;
         return new CardRewardSelection { card = cards[decision.Index] };
+    }
+}
+
+// v0.114 asks for the selector of a specific seat. Native effects which
+// push their own selector retain priority, including on mixed tables.
+[HarmonyPatch(typeof(CardSelectorStack), nameof(CardSelectorStack.GetSelector))]
+internal static class BotSeatSelectorPatch
+{
+    // The public GetSelector also returns a process-wide test fallback. A
+    // stacked gameplay selector (e.g. Vakuu) owns only its seat's native menu.
+    private static readonly Func<CardSelectorStack, Player, Stack<ICardSelector>> SeatStack =
+        AccessTools.Method(typeof(CardSelectorStack), "GetSelectorStackForPlayer")
+            .CreateDelegate<Func<CardSelectorStack, Player, Stack<ICardSelector>>>();
+
+    internal static bool HasNativeSelection(Player player) =>
+        MegaCrit.Sts2.Core.Runs.RunManager.Instance?.CardSelectorStack is { } stack
+        && SeatStack(stack, player).Count != 0;
+
+    internal static void Postfix(Player player, ref ICardSelector? __result)
+    {
+        if (__result is null && AutoPilot.Drives(player.NetId)) __result = BotCardSelector.Instance;
     }
 }
 

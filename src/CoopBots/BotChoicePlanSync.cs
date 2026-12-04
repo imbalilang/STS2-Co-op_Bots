@@ -3,6 +3,7 @@ using CoopBots.Kernel;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer;
@@ -58,34 +59,72 @@ internal static class BotChoicePlanSync
     private static string stamp = "";
     private static uint? focus;
     private static readonly HashSet<ulong> waiting = new();
+    private sealed class RemoteMenu(BotChoicePlanMessage message)
+    {
+        public readonly BotChoicePlanMessage Message = message;
+        public readonly KernelChoice[] Choices = JsonSerializer.Deserialize<KernelChoice[]>(message.Payload) ?? [];
+        public int Index;
+        public bool Diverged;
+    }
+    private static readonly Dictionary<uint, RemoteMenu> remoteMenus = new();
+    private static int lastReceivedSequence;
+    private static ActionQueueSet? clientQueue;
+    private static RunLocationTargetedMessageBuffer? buffer;
 
     internal static void Initialize(RunManager instance)
     {
+        buffer?.UnregisterMessageHandler<BotChoicePlanMessage>(Receive);
+        if (clientQueue is not null) clientQueue.ActionEnqueued -= ClientActionEnqueued;
+        remoteMenus.Clear(); lastReceivedSequence = 0;
         manager = instance; installed = null; pending = null; pendingPotion = null; choices = []; index = sequence = 0; choiceDiverged = false; waiting.Clear();
-        instance.RunLocationTargetedBuffer.RegisterMessageHandler<BotChoicePlanMessage>(Receive);
+        buffer = instance.RunLocationTargetedBuffer;
+        buffer.RegisterMessageHandler<BotChoicePlanMessage>(Receive);
+        clientQueue = instance.NetService.Type == NetGameType.Client ? instance.ActionQueueSet : null;
+        if (clientQueue is not null) clientQueue.ActionEnqueued += ClientActionEnqueued;
         BotTurnStartChoiceSync.Initialize(instance);
     }
     private static void Receive(BotChoicePlanMessage message, ulong sender)
     {
-        if (manager is null) return;
+        if (manager is null || !message.Location.Equals(manager.RunLocationTargetedBuffer.CurrentLocation)) return;
         if (manager.NetService.Type == NetGameType.Host)
         {
             if (message.Ack && installed?.Sequence == message.Sequence) waiting.Remove(sender);
             return;
         }
         if (message.Ack || manager.NetService is not NetClientGameService client || sender != client.HostNetId) return;
+        if (!message.Clear && message.Bot == sender) AutoPilot.ObserveHostSeat(sender);
+        if (ReceiveRemote(message))
+            manager.NetService.SendMessage(new BotChoicePlanMessage { Ack = true, Sequence = message.Sequence, Location = message.Location });
+    }
+
+    internal static bool ReceiveRemote(BotChoicePlanMessage message)
+    {
         if (message.Clear)
         {
-            if (installed?.Sequence == message.Sequence) { installed = null; choices = []; }
-            return;
+            if (remoteMenus.TryGetValue(message.Action, out var prior) && prior.Message.Sequence == message.Sequence)
+                remoteMenus.Remove(message.Action);
+            lastReceivedSequence = Math.Max(lastReceivedSequence, message.Sequence);
+            return false;
         }
-        if (installed is not null && installed.Sequence > message.Sequence) return;
-        if (installed?.Sequence != message.Sequence)
+        if (message.Sequence > lastReceivedSequence)
         {
-            choices = JsonSerializer.Deserialize<KernelChoice[]>(message.Payload) ?? [];
-            installed = message; index = 0; choiceDiverged = false;
+            remoteMenus[message.Action] = new(message);
+            lastReceivedSequence = message.Sequence;
         }
-        manager.NetService.SendMessage(new BotChoicePlanMessage { Ack = true, Sequence = message.Sequence, Location = message.Location });
+        return true; // A retransmission may need another ACK, even after execution.
+    }
+
+    private static void ClientActionEnqueued(GameAction action)
+    {
+        if (action.Id is not { } id || !remoteMenus.TryGetValue(id, out var menu)) return;
+        action.AfterFinished += Retire;
+        action.BeforeCancelled += Retire;
+        void Retire(GameAction finished)
+        {
+            finished.AfterFinished -= Retire;
+            finished.BeforeCancelled -= Retire;
+            if (remoteMenus.GetValueOrDefault(id) == menu) remoteMenus.Remove(id);
+        }
     }
     internal static bool Prepare(TeamCombatPlanner.Decision decision, CombatState state)
     {
@@ -134,9 +173,10 @@ internal static class BotChoicePlanSync
     {
         decision = null; potion = null;
         if (pending is null && pendingPotion is null || manager is null) return false;
-        if (!ReferenceEquals(state, combat) || revision != KernelSession.LiveRevision
+        if (!ReferenceEquals(state, combat) || installed is null || !AutoPilot.Drives(installed.Bot)
+            || choices.Any(choice => !AutoPilot.Drives(choice.Owner)) || revision != KernelSession.LiveRevision
             || installed?.Action != manager.ActionQueueSet.NextActionId || focus != BotCooperation.FocusTarget)
-        { return AbandonPending(state, "planned potion changed before enqueue"); }
+        { return AbandonPending(state, "planned choice changed before enqueue"); }
         if (manager.NetService is NetHostGameService host)
             waiting.IntersectWith(host.ConnectedPeers.Where(p => p.readyForBroadcasting).Select(p => p.peerId));
         if (waiting.Count == 0)
@@ -149,15 +189,16 @@ internal static class BotChoicePlanSync
     }
     private static bool AbandonPending(CombatState state, string detail)
     {
-        var hadPotion = pendingPotion is not null;
         Cancel();
-        if (hadPotion) BotRuntime.NotifyPlannedChoiceDivergence(state, detail);
+        BotRuntime.NotifyPlannedChoiceDivergence(state, detail);
         return false;
     }
     internal static void Cancel()
     {
-        if (installed is not null && manager is not null)
-            manager.NetService.SendMessage(new BotChoicePlanMessage { Sequence = installed.Sequence, Clear = true, Location = installed.Location });
+        if (installed is not null && manager?.ActionQueueSet?.NextActionId == installed.Action
+            && manager.NetService.Type == NetGameType.Host)
+            manager.NetService.SendMessage(new BotChoicePlanMessage { Sequence = installed.Sequence,
+                Action = installed.Action, Clear = true, Location = installed.Location });
         pending = null; pendingPotion = null; installed = null; choices = []; waiting.Clear(); index = 0; choiceDiverged = false;
     }
     internal static IReadOnlyList<CardModel>? Select(Player player, IReadOnlyList<CardModel> options, int min, int max)
@@ -166,13 +207,33 @@ internal static class BotChoicePlanSync
     internal static IReadOnlyList<CardModel>? SelectMenu(Player player, IReadOnlyList<CardModel> options,
         int min, int max, string? source)
     {
-        if (installed is null || manager?.ActionExecutor.CurrentlyRunningAction is not { } action) return null;
+        // Events and initialization can ask for cards before an action executor exists.
+        if ((installed is null && remoteMenus.Count == 0)
+            || manager?.ActionExecutor?.CurrentlyRunningAction is not { } action) return null;
+        if (manager.NetService?.Type == NetGameType.Client)
+            return SelectRemote(action, player, options, min, max, source);
+        return installed is null ? null : Resolve(installed, choices, ref index, ref choiceDiverged,
+            action, player, options, min, max, source);
+    }
+
+    internal static IReadOnlyList<CardModel>? SelectRemote(GameAction action, Player player,
+        IReadOnlyList<CardModel> options, int min, int max, string? source)
+    {
+        if (action.Id is not { } id || !remoteMenus.TryGetValue(id, out var menu)) return null;
+        return Resolve(menu.Message, menu.Choices, ref menu.Index, ref menu.Diverged,
+            action, player, options, min, max, source);
+    }
+
+    private static IReadOnlyList<CardModel>? Resolve(BotChoicePlanMessage installed, KernelChoice[] choices,
+        ref int index, ref bool choiceDiverged, GameAction action, Player player,
+        IReadOnlyList<CardModel> options, int min, int max, string? source)
+    {
         if (installed.Potion)
         {
             if (action is not UsePotionAction potion || potion.Id != installed.Action || potion.OwnerId != installed.Bot) return null;
             if (potion.PotionIndex != installed.PotionIndex || potion.TargetId != installed.Target)
             {
-                ChoiceDiverged(action, "changed-potion-action-binding", $"plannedSlot={installed.PotionIndex} actualSlot={potion.PotionIndex} "
+                ChoiceDiverged(installed, ref choiceDiverged, ref index, choices.Length, action, "changed-potion-action-binding", $"plannedSlot={installed.PotionIndex} actualSlot={potion.PotionIndex} "
                     + $"plannedTarget={installed.Target} actualTarget={potion.TargetId}");
                 return null;
             }
@@ -181,15 +242,15 @@ internal static class BotChoicePlanSync
             || card.CardModelId.Entry != installed.Card) return null;
         if (index >= choices.Length)
         {
-            ChoiceDiverged(action, "unexpected-choice", $"actualSource={source ?? "unknown"} actualBounds={min}..{max} "
+            ChoiceDiverged(installed, ref choiceDiverged, ref index, choices.Length, action, "unexpected-choice", $"actualSource={source ?? "unknown"} actualBounds={min}..{max} "
                 + $"actualOptions={JsonSerializer.Serialize(KernelChoice.MenuTokens(options))}");
             return null;
         }
         var choice = choices[index];
-        if (installed.Potion && (choice.Options is null || choice.MenuSource is null
+        if (installed.Potion && !choice.UsesHotChoiceKeys && (choice.Options is null || choice.MenuSource is null
             || source != installed.Card || choice.Source != installed.Card || source != choice.MenuSource))
         {
-            ChoiceDiverged(action, "changed-potion-choice-source", choice.MenuDifference(player.NetId, options, min, max, source));
+            ChoiceDiverged(installed, ref choiceDiverged, ref index, choices.Length, action, "changed-potion-choice-source", choice.MenuDifference(player.NetId, options, min, max, source));
             return null;
         }
         var result = choice.ResolveMenu(player.NetId, options, min, max, source);
@@ -197,16 +258,17 @@ internal static class BotChoicePlanSync
         {
             // Invalidate the remaining transaction; the identical deterministic
             // fallback remains available on every peer when options changed.
-            ChoiceDiverged(action, "changed-choice-options", choice.MenuDifference(player.NetId, options, min, max, source));
+            ChoiceDiverged(installed, ref choiceDiverged, ref index, choices.Length, action, "changed-choice-options", choice.MenuDifference(player.NetId, options, min, max, source));
             return null;
         }
         index++;
         return result;
     }
 
-    private static void ChoiceDiverged(GameAction action, string reason, string detail)
+    private static void ChoiceDiverged(BotChoicePlanMessage installed, ref bool choiceDiverged, ref int index,
+        int count, GameAction action, string reason, string detail)
     {
-        index = choices.Length;
+        index = count;
         if (choiceDiverged) return;
         choiceDiverged = true;
         Log.Warn($"CoopBots planned choice diverged: {reason}; using deterministic fallback. {detail}");

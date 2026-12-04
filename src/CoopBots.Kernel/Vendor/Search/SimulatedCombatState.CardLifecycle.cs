@@ -203,6 +203,7 @@ internal sealed partial class SimulatedCombatState
     void ICombatPredictionCardExecutionSink.RecordCardPlayStarted(PredictedCard card, CardPlay cardPlay)
     {
         Creature owner = card.Preview.Owner.Creature;
+        RecordMelodies(cardPlay.Player, card.Preview);
         (_cardPlayStartsThisTurn ??= [])[owner] = GetCardPlayStartsThisTurn(owner) + 1;
         if (card.Preview.Type == CardType.Attack)
             (_attackPlayStartsThisTurn ??= [])[owner] = GetAttackPlayStartsThisTurn(owner) + 1;

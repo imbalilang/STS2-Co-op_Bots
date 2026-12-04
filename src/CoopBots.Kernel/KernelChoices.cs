@@ -17,6 +17,9 @@ public sealed record KernelChoice(ulong Owner, string Source, string Effect, Pil
     public int? RequestedMinimum { get; init; }
     public int? RequestedMaximum { get; init; }
     public string? MenuSource { get; init; }
+    // Absent on old saves/messages. HotSearch uses id/upgrade occurrences with
+    // a distinct state-key encoding. Preserve that identity through JSON.
+    public bool UsesHotChoiceKeys { get; init; }
     public string? Timing { get; init; }
     public int? NativeRound { get; init; }
     public int? PlayerTurnNumber { get; init; }
@@ -31,6 +34,9 @@ public sealed record KernelChoice(ulong Owner, string Source, string Effect, Pil
         // remain (Brand played as the last card is a valid empty exhaust choice).
         minimum = Math.Min(minimum, options.Count);
         maximum = Math.Min(maximum, options.Count);
+        if (UsesHotChoiceKeys)
+            return owner == Owner && (menuSource is null || MenuSource == menuSource)
+                ? CombatSolver106ChoicePlan.Resolve(Cards, options, minimum, maximum) : null;
         if (Options is not null && (!Options.SequenceEqual(MenuTokens(options))
             || minimum != Minimum || maximum != Maximum
             || menuSource is not null && MenuSource is not null && menuSource != MenuSource)) return null;

@@ -130,38 +130,33 @@ internal static class ChoiceSeatScenarios
         if (((IEnumerable<CardModel>?)emptyPick ?? []).Any())
             Fail("an empty hand cannot produce a discarded card.");
 
-        // 5. The selector hatch is MACHINE-wide, not seat-wide: the native CardSelectCmd
-        //    bodies read `Selector` before they ask who is choosing, so while it is
-        //    installed the game answers every player's choice with the bot's brain — a
-        //    human at the table loses their own screen and their choice message is never
-        //    sent, which is what the other peers wait on. It may therefore only be
-        //    installed while EVERY seat is driven.
-        //
-        //    R2 (2026-09-22, mutated `SyncForRun` to install whenever a run exists — the
-        //    shape the bug had) — the first assertion below goes red, quoted:
-        //      System.InvalidOperationException: ChoiceSeat: a table with an ordinary human
-        //      must not have the machine-wide selector installed — it would answer that
-        //      human's own choice and never sync it to the other peers.
-        //        at ChoiceSeatScenarios.Run()
-        AutoPilot.Clear();
-        var table = new List<Player> { bot, seat };
-
-        BotCardSelector.SyncForRun(table);
-        if (TestSelectors.Current is not null)
-            Fail("a table with an ordinary human must not have the machine-wide selector installed — "
-                + "it would answer that human's own choice and never sync it to the other peers.");
-
-        AutoPilot.Set(seat.NetId, true);
-        BotCardSelector.SyncForRun(table);
-        if (TestSelectors.Current is null)
-            Fail("a table where every seat is driven still needs the selector for a handed-over seat's "
-                + "card reward (the reward body has no other seam).");
-
-        AutoPilot.Set(seat.NetId, false);
-        BotCardSelector.SyncForRun(table);
-        if (TestSelectors.Current is not null)
-            Fail("taking the seat back must remove the selector again, not leave it for the rest of the run.");
-        AutoPilot.Clear();
+        // v0.114 asks per seat, including on a mixed table. Exercise the native
+        // lookup and a real nested selector scope while control changes hands.
+        // 2026-12-03 mutations: "mixed-table selector must answer only the driven seat"
+        // and "a native card effect must keep its nested selector" (both exit 1).
+        var manager = RunManager.Instance;
+        var oldStack = manager.CardSelectorStack;
+        var setStack = HarmonyLib.AccessTools.PropertySetter(typeof(RunManager), nameof(RunManager.CardSelectorStack));
+        try
+        {
+            AutoPilot.Clear();
+            var stack = new CardSelectorStack(run);
+            setStack.Invoke(manager, [stack]);
+            if (stack.GetSelector(bot) is not BotCardSelector || stack.GetSelector(seat) is not null)
+                Fail("mixed-table selector must answer only the driven seat");
+            AutoPilot.Set(seat.NetId, true);
+            if (stack.GetSelector(seat) is not BotCardSelector)
+                Fail("handed-over seat must get its own selector");
+            var nested = new MegaCrit.Sts2.Core.TestSupport.TestCardSelector();
+            using (stack.PushSelector(seat, nested))
+                if (!ReferenceEquals(stack.GetSelector(seat), nested)
+                    || BotCardChoiceDispatcher.TrySelect(fromHand, DiscardArgs(seat), out _))
+                    Fail("a native card effect must keep its nested selector");
+            AutoPilot.Set(seat.NetId, false);
+            if (stack.GetSelector(seat) is not null || stack.GetSelector(bot) is not BotCardSelector)
+                Fail("taking a seat back must release only that seat");
+        }
+        finally { setStack.Invoke(manager, [oldStack]); AutoPilot.Clear(); }
 
         // 6. RoyalStamp.AfterObtained calls the ONE CardSelectCmd overload that carries
         //    no Player argument: FromDeckForEnchantment(IReadOnlyList<CardModel>, ...).

@@ -24,12 +24,7 @@ internal static class TeamCoordinator
             return new(null, null, potion, potion.Preemptive ? "主动用药" : "救援药水");
         if (team is not null) return new(team.Player, team.Move, null, "团队规划");
         var best = fallback.Where(c => c.Move.Score > 0
-                && (planningFailed || TeamCombatPlanner.NeedsEffectFallback(c.Move.Card)
-                    // The experimental v1.0.6 driver supplies an ordinary card as a
-                    // fallback candidate without a team plan; it is a full move, not
-                    // an unmodeled-effect fallback, so the effect-only filter must
-                    // not eat it.
-                    || c.Move.Reason.StartsWith("cs106", StringComparison.Ordinal)))
+                && (planningFailed || TeamCombatPlanner.NeedsEffectFallback(c.Move.Card)))
             .OrderByDescending(c => c.Move.Score).ThenBy(c => c.Player.NetId).FirstOrDefault();
         return best.Player is null ? new(null, null, null, "等待配合") : new(best.Player, best.Move, null, "特殊牌回退");
     }

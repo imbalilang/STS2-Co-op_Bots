@@ -87,6 +87,7 @@ internal static class KernelTouchPotionScenarios
             { TouchRuntimeFixtureSnippet.ActualPrepareAckResume(); Console.WriteLine("PASS: Touch production ack native/action/choice contract."); }
             if (only is null or "wire")
             { TouchRuntimeFixtureSnippet.PotionWireRoundtrip(); Console.WriteLine("PASS: Touch production wire native/action/choice contract."); }
+            if (only is null or "hot-wire") TouchRuntimeFixtureSnippet.HotPotionTransport();
             if (only is null or "human")
             { TouchRuntimeFixtureSnippet.NativeHumanRecipientControl(); Console.WriteLine("PASS: Touch production human native/action/choice contract."); }
         }
@@ -561,6 +562,51 @@ internal static class TouchRuntimeFixtureSnippet
                 && choices.Single().MenuSource == b.Potion.Id.Entry,
                 "native packet roundtrip must retain potion binding and the recipient's complete choice contract");
         }
+    }
+
+    internal static void HotPotionTransport()
+    {
+        var b = Board(); using var scope = new Scope(b, peer: 97);
+        var token = new CombatSolver.PlanCardToken(b.Strike.Id.Entry, 0,
+            CombatSolver.CardChoiceSupport.ChoiceCardKey(b.Strike), 0, 0, "Strike");
+        var choice = new CombatSolver.PlanCardChoice(CombatSolver.PlanChoiceEffect.SetFreeThisCombat,
+            PileType.Hand, [token], b.Potion.Id.Entry);
+        var first = new CombatSolver.PlanAction(CombatSolver.PlanActionKind.UsePotion, 1,
+            TargetCombatId: b.Recipient.Creature.CombatId, PotionSlot: b.Owner.GetPotionSlotIndex(b.Potion),
+            PotionId: b.Potion.Id.Entry, Choice: choice);
+        // RED (unresolved target defaulted to null): "an explicit missing potion target must never become the owner".
+        var staleRejected = false;
+        try { CombatSolver106Plan.Resolve(b.Combat, b.Owner, first with { TargetCombatId = uint.MaxValue }); }
+        catch (InvalidOperationException) { staleRejected = true; }
+        Check(staleRejected, "an explicit missing potion target must never become the owner");
+        var move = CombatSolver106Driver.Resolve(b.Owner, CombatSolver106Plan.Resolve(b.Combat, b.Owner, first));
+        Check(move?.Choices?.Single().Owner == b.Recipient.NetId, "hot potion must carry the choosing recipient");
+        var plan = new KernelCombatPlanner.PotionPlan(move!.Potion!, move.Target, "cs106", move.Choices);
+        Check(!BotChoicePlanSync.Prepare(plan, b.Combat), "hot potion must await the peer before enqueue");
+        var sent = (BotChoicePlanMessage)GetStatic("installed")!;
+        var writer = new PacketWriter(); sent.Serialize(writer);
+        var reader = new PacketReader(); reader.Reset(writer.Buffer);
+        var received = new BotChoicePlanMessage(); received.Deserialize(reader);
+        BotChoicePlanSync.ReceiveRemote(received);
+        var later = new BotChoicePlanMessage { Sequence = received.Sequence + 1, Action = received.Action + 1,
+            Payload = received.Payload, Card = received.Card, Bot = received.Bot, Potion = true,
+            Target = received.Target, PotionIndex = received.PotionIndex, Location = received.Location };
+        BotChoicePlanSync.ReceiveRemote(later);
+        Receive(new() { Ack = true, Sequence = sent.Sequence, Location = sent.Location }, 97);
+        Check(BotChoicePlanSync.Resume(b.Combat, out _, out var resumed) && ReferenceEquals(resumed, plan)
+            && BotChoicePlanSync.Prepare(plan, b.Combat), "hot potion must resume the acknowledged action");
+        var action = scope.Enqueue(b.Potion, b.Recipient.Creature);
+        var selected = BotChoicePlanSync.SelectRemote(action, b.Recipient, [b.Bash, b.Strike], 1, 1, b.Potion.Id.Entry);
+        // RED (replace all remote menus on receipt): "a later packet must preserve the earlier action's hot menu".
+        Check(selected?.Single() == b.Strike, "a later packet must preserve the earlier action's hot menu");
+        BotChoicePlanSync.ReceiveRemote(new() { Clear = true, Action = sent.Action, Sequence = sent.Sequence });
+        BotChoicePlanSync.ReceiveRemote(new() { Clear = true, Action = later.Action, Sequence = later.Sequence });
+        using (TestSelectors.Install(new Selector(b.Bash))) action.Execute().GetAwaiter().GetResult();
+        Check(action.Exception is null && !scope.Diverged && scope.Index == 1
+            && !b.Owner.Potions.Contains(b.Potion) && b.Strike.SpendResources().GetAwaiter().GetResult().Item1 == 0
+            && b.Bash.SpendResources().GetAwaiter().GetResult().Item1 > 0,
+            "native hot potion must consume the original bottle and affect the transported physical card");
+        Console.WriteLine("PASS: hot potion tokens survive packet overlap, ACK, recipient dispatch and native use.");
     }
 
     internal static void NativeHumanRecipientControl()

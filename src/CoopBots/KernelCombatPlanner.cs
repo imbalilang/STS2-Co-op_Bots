@@ -708,6 +708,15 @@ internal sealed partial class KernelCombatPlanner
         _ => 3200,                    // High: 60 is ~1.8 s, and the second pass may follow
     };
 
+    internal static int HotRequestBudget(BotDifficulty difficulty)
+    {
+        // Preserve the migrated High/Pro ceiling. Scale the same team-wide
+        // request by the lower tier's share of the existing tournament budget.
+        const int highBudget = 3200;
+        return (int)Math.Round(1000 * Math.Min(1.0, (double)TournamentDriveBudgetMs / highBudget)
+            * difficulty.ThinkingScale() / BotDifficulty.Pro.ThinkingScale());
+    }
+
     internal static int OpeningTournamentBudget(int baseBudget, bool boss, int round)
         => baseBudget * (boss && round <= 1 ? 2 : 1);
 

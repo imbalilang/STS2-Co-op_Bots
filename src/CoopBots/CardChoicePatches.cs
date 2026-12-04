@@ -17,7 +17,7 @@ internal static class BotCardChoiceDispatcher
         selection = null;
         var player = args.OfType<Player>().FirstOrDefault()
             ?? args.OfType<IEnumerable<CardModel>>().FirstOrDefault()?.FirstOrDefault()?.Owner;
-        if (player is null || !AutoPilot.Drives(player.NetId)
+        if (player is null || !AutoPilot.Drives(player.NetId) || BotSeatSelectorPatch.HasNativeSelection(player)
             || MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress) return false;
         // Capture native caller semantics before yielding; the event's async
         // state-machine frame no longer exists on later scoring passes.
@@ -54,6 +54,11 @@ internal static class BotCardChoiceDispatcher
             value = null;
             return false;
         }
+        if (Building.ConstructionDecision.Current is null && BotSeatSelectorPatch.HasNativeSelection(player))
+        {
+            value = null;
+            return false;
+        }
 
         var returnValueType = ((MethodInfo)originalMethod).ReturnType.GenericTypeArguments[0];
         // Pael's Tooth asks for a deck REMOVAL, but it hands the card back upgraded after a
@@ -84,7 +89,6 @@ internal static class BotCardChoiceDispatcher
             || originalMethod.Name.StartsWith("FromHandFor", StringComparison.Ordinal));
         var planned = Building.ConstructionDecision.Current is null
             ? (emptyHand ? null : BotTurnStartChoiceSync.SelectMenu(player, cards, min, max, source))
-                ?? CoopBots.Kernel.CombatSolver106ChoiceInstall.TrySelect(player, cards, min, max, source)
                 ?? BotChoicePlanSync.SelectMenu(player, cards, min, max, source) : null;
         if (planned is null && emptyHand) planned = Array.Empty<CardModel>();
         planned ??= BotRelicChoices.Select(player, cards, min, max, purpose);

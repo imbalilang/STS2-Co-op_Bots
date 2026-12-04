@@ -16,13 +16,14 @@ public static class ModEntry
     /// </summary>
     public static readonly string Version = ResolveVersion();
 
-    internal const string FallbackVersion = "0.41.0";
+    internal const string FallbackVersion = "0.41.1";
 
     private static string ResolveVersion()
     {
         try
         {
-            var path = System.IO.Path.Combine(AppContext.BaseDirectory, "mod_manifest.json");
+            var directory = System.IO.Path.GetDirectoryName(typeof(ModEntry).Assembly.Location);
+            var path = System.IO.Path.Combine(directory ?? AppContext.BaseDirectory, "mod_manifest.json");
             if (System.IO.File.Exists(path))
             {
                 using var document = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));

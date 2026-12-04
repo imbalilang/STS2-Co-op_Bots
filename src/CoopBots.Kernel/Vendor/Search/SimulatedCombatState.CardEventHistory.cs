@@ -102,6 +102,7 @@ internal sealed partial class SimulatedCombatState
             entry.HappenedThisTurn(combatState) && entry.CardPlay.Player == player
             && entry.CardPlay.Card.Type is CardType.Attack or CardType.Skill);
         AppendTurnCardHistory(text, statusCardsDrawn, zeroCostAttackStarts, cardPlayStarts, attackSkillStarts);
+        AppendMelodies(text, CaptureMelodies(CombatManager.Instance.History.CardPlaysStarted, combatState, player));
         text.Append(";FlameHp=").Append(CaptureBrightestFlameMaxHpSpent(CombatManager.Instance.History.CardPlaysStarted));
         text.Append(";AttackStarts=").Append(CombatManager.Instance.History.CardPlaysStarted.Count(entry =>
             entry.HappenedThisTurn(combatState) && entry.CardPlay.Player == player
@@ -116,6 +117,7 @@ internal sealed partial class SimulatedCombatState
             GetZeroCostAttackStartsThisTurn(player.Creature),
             GetCardPlayStartsThisTurn(player.Creature),
             GetAttackSkillStartsThisTurn(player.Creature));
+        AppendMelodies(text, MelodyMask(player));
         text.Append(";FlameHp=").Append(_brightestFlameMaxHpSpent);
         text.Append(";AttackStarts=").Append(GetAttackPlayStartsThisTurn(player.Creature));
     }

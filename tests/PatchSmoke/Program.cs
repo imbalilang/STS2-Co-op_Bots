@@ -183,6 +183,7 @@ if (args.Contains("--act2-decisions-only")) { ActTwoDecisionScenarios.Run(); ret
 if (args.Contains("--enchantment-priorities-only")) { EnchantmentPriorityScenarios.Run(); return; }
 if (args.Contains("--hotkernel-migration-only")) { TestEnvironment.Ensure(); HotKernelMigrationScenarios.Run(); return; }
 if (args.Contains("--combatsolver106-solve-only")) { TestEnvironment.Ensure(); CombatSolver106SolveScenarios.Run(); return; }
+if (args.Contains("--choice-seat-only")) { ChoiceSeatScenarios.Run(); return; }
 if (args.Contains("--night-build-only")) { NightDecisionScenarios.Building(); return; }
 if (args.Contains("--night-combat-only")) { NightDecisionScenarios.Combat(); return; }
 if (args.Contains("--night-refinement-only")) { NightDecisionScenarios.Refinement(); return; }

@@ -15,9 +15,13 @@ using MegaCrit.Sts2.Core.Runs;
 
 namespace CoopBots;
 
-public static class BotRuntime
+public static partial class BotRuntime
 {
-    internal static void ExternalInputSettled() => KernelPlanner.CancelPendingForExternalInput();
+    internal static void ExternalInputSettled()
+    {
+        HotPlanner.Cancel();
+        KernelPlanner.CancelPendingForExternalInput();
+    }
     private static readonly MethodInfo EnqueueAs = AccessTools.Method(
         typeof(ActionQueueSynchronizer),
         "EnqueueAction",
@@ -35,8 +39,6 @@ public static class BotRuntime
     private static DateTime _nextActionAt = DateTime.MinValue;
     private static DateTime _nextErrorAt = DateTime.MinValue;
     private static int _badPlans;
-    private static bool _cs106DriverLogged;
-    private static object? _cs106ClearedCombat;
     private static object? _runIdentity;
     private static object? _combatIdentity;
     private static readonly CombatPacing Pacing = new();
@@ -81,6 +83,7 @@ public static class BotRuntime
             }
             var state = manager.DebugOnlyGetState();
             if (state is null) return;
+            ConstructionPerfSync.Tick();
             // One snapshot per act: a compact deck listing per bot, so a review
             // can compare the intended build against what was actually drafted.
             if (state.CurrentActIndex != _lastAct)
@@ -103,18 +106,11 @@ public static class BotRuntime
                 // stuck at Instant, which is a hard freeze on the PunchOff event.
                 InstantModeGuard.RepairIfStuck();
             }
-            // A handed-over seat resolves its card rewards through the game's own
-            // selector hatch, which has to be in place before the first reward opens.
-            // Every tick, because the table can change: `SyncForRun` installs it only
-            // while EVERY seat is driven — on a mixed table the native body would
-            // otherwise answer a human's own card choice with the bot's brain, since it
-            // reads `CardSelectCmd.Selector` before it asks who is choosing.
-            // Idempotent, so the per-frame cost is one null check.
-            BotCardSelector.SyncForRun(state.Players);
             var combatIdentity = state.Players.FirstOrDefault()?.Creature.CombatState;
             KernelInputObserver.Observe(manager.ActionQueueSet, combatIdentity);
             if (!ReferenceEquals(_combatIdentity, combatIdentity))
             {
+                ResetHotPlanner();
                 _combatIdentity = combatIdentity;
                 TurnState.Clear();
                 // SETTLE BEFORE ACTING ON A NEW SCENE.
@@ -185,13 +181,13 @@ public static class BotRuntime
                 BotTreasureChestDriver.TryOpenChest(manager, state);
                 if (BotShopDriver.Tick(manager, state)) return;
             }
-            if (!manager.NetService.IsConnected) { KernelPlanner.Reset(); _planStartedAt = 0; return; }
+            if (!manager.NetService.IsConnected) { HotPlanner.Cancel(); KernelPlanner.Reset(); _planStartedAt = 0; return; }
             // Publish the planner's searching state before the panel renders, so the
             // "searching for the optimal line" hint is on screen for exactly the frames
             // the search is in flight.
-            BotCooperation.Searching = KernelPlanner.IsSearching;
-            BotCooperation.SearchingElapsedMs = KernelPlanner.SearchingElapsedMs;
-            BotCooperation.SearchingBudgetMs = KernelPlanner.SearchingWallBudgetMs;
+            BotCooperation.Searching = HotPlanner.IsSearching || KernelPlanner.IsSearching;
+            BotCooperation.SearchingElapsedMs = HotPlanner.IsSearching ? HotPlanner.ElapsedMs : KernelPlanner.SearchingElapsedMs;
+            BotCooperation.SearchingBudgetMs = HotPlanner.IsSearching ? HotPlanner.BudgetMs : KernelPlanner.SearchingWallBudgetMs;
             BotCooperation.SearchingRounds = KernelPlanner.SearchingRoundsReached;
             BotCooperation.Refresh(state);
             // Singleplayer counts as "this machine submits" — see RunAuthority, which is the
@@ -199,7 +195,7 @@ public static class BotRuntime
             // did nothing for an entire automatically-played run; the same misreading then
             // cost a whole live round in the shop (see RunAuthority's remarks).
             if (!RunAuthority.IsSubmittingPeer(manager))
-            { KernelPlanner.Reset(); _planStartedAt = 0; return; }
+            { HotPlanner.Cancel(); KernelPlanner.Reset(); _planStartedAt = 0; return; }
             HumanFinisherHints.Invalidate();
             if (BotCooperation.Gate.Paused) HumanFinisherHints.Reset();
             if (!BotCooperation.Gate.Paused && CombatManager.Instance.IsInProgress
@@ -236,7 +232,7 @@ public static class BotRuntime
                 && (TryVoteOnMap(manager, state) || TryPickTreasureRelic(manager, state))) return;
             if (!CombatManager.Instance.IsInProgress || CombatManager.Instance.IsPaused || CombatManager.Instance.IsEnding
                 || manager.ActionQueueSynchronizer.CombatState != MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.PlayPhase
-                || BotCooperation.Gate.Paused) { KernelPlanner.Reset(); _planStartedAt = 0; return; }
+                || BotCooperation.Gate.Paused) { HotPlanner.Cancel(); KernelPlanner.Reset(); _planStartedAt = 0; return; }
             var humansFinished = BotCooperation.HumansFinished(state);
             var teamDifficulty = TeamDifficulty(state);
             if (combatIdentity is not MegaCrit.Sts2.Core.Combat.CombatState combat) return;
@@ -262,7 +258,7 @@ public static class BotRuntime
                 && p.PlayerCombatState?.Phase == PlayerTurnPhase.Play
                 && !CombatManager.Instance.IsPlayerReadyToEndTurn(p)
                 && !manager.ActionQueueSet.ActionQueueIsPaused(p.NetId)).ToList();
-            if (eligible.Count == 0) { KernelPlanner.Reset(); _planStartedAt = 0; return; }
+            if (eligible.Count == 0) { HotPlanner.Cancel(); KernelPlanner.Reset(); _planStartedAt = 0; return; }
             var candidates = new List<(MegaCrit.Sts2.Core.Entities.Players.Player Player, BotBrain.CombatMove Move)>();
             // These candidates are the LEGACY planner's input and are recomputed from the
             // real board every tick. The kernel above is not the same: on an all-bot table
@@ -285,7 +281,7 @@ public static class BotRuntime
             // playable card acts as soon as the plan is ready. Waiting the whole
             // interval after thinking had already finished is what made the bots
             // feel slow in real play.
-            if ((botsIdle || _idleLast) && !KernelPlanner.IsSearching
+            if ((botsIdle || _idleLast) && !KernelPlanner.IsSearching && !HotPlanner.IsSearching
                 && !Pacing.IsDue(ClockMs, humansFinished, BotCooperation.Gate.Paused,
                     Math.Max(ActionSettleMs, teamDifficulty.CardIntervalMs()))) { _planStartedAt = 0; return; }
             // Stamp the start of this plan once: the search spans several frames,
@@ -312,119 +308,50 @@ public static class BotRuntime
                 }
                 catch (Exception error) { faulty.Add(player.NetId); Report(error); }
             }
-            // v1.0.6 decision path, now the default engine. The upstream solver
-            // proposes one seat's next action for this tick and the existing
-            // submission paths below enqueue it. Ticks without a driver move fall
-            // back to the legacy planners; COOPBOTS_CS106_DRIVER=0 opts back into
-            // the old 0.41 kernel for A/B comparison.
-            var cs106Driver = !string.Equals(
-                System.Environment.GetEnvironmentVariable("COOPBOTS_CS106_DRIVER"),
-                "0", StringComparison.Ordinal);
-            if (cs106Driver && !_cs106DriverLogged)
-            {
-                _cs106DriverLogged = true;
-                Log.Info($"CoopBots cs106: v1.0.6 driver enabled by default (seats={eligible.Count}); "
-                    + "set COOPBOTS_CS106_DRIVER=0 to use the old kernel");
-            }
-            var cs106Decision = cs106Driver
-                ? CombatSolver106Driver.Choose(combat, eligible, budgetMilliseconds: 1000)
-                : null;
-            var cs106Active = cs106Decision is not null;
-            // A kernel/JIT failure must never abort the whole tick: it would skip
-            // the legacy planner below and leave the bots with no action at all.
             KernelCombatPlanner.Status kernelStatus;
             TeamCombatPlanner.Decision? joint;
             KernelCombatPlanner.PotionPlan? resumedPotion = null;
+            Player? hotEnd = null;
             try
             {
-                // The team spends most of a long human turn with nothing playable:
-                // every bot has already spent its energy and is waiting for the
-                // human to finish. The last run answered "no action" in 43.9% of
-                // all searches, which is exactly that state. Searching (and
-                // capturing) here cannot find anything, so skip the poll and let
-                // the potion and end-turn paths below run instead.
-                // Never take the idle shortcut while a search is in flight. The guard at
-                // the top of this method already refuses to early-return in that case, so
-                // without this the flow fell straight through to Reset() — which threw
-                // the search away, reported Fallback, and let the potion path drink a
-                // bottle for a board the search had never finished thinking about. The
-                // panel had already published `Searching` for this tick, so the player
-                // watched "searching for the optimal line" while the bottle was used.
-                // An ACK-pending potion has already advanced the script cursor.
-                // Resume it before idle/Poll can clear or emit another step.
-                if (cs106Driver)
-                {
-                    // With the experimental v1.0.6 driver enabled, the old kernel
-                    // is off for the whole combat, not only on ticks where the
-                    // driver produced a move. Letting it poll on fallback ticks
-                    // created turn-start choice contracts and ConfirmedEndTurn
-                    // state that later collided with driver actions; live
-                    // multiplayer raised "Incomplete or stale turn-start choice
-                    // contract" from InstallLocal. Ticks without a driver move now
-                    // fall through to the legacy planners only.
-                    if (!ReferenceEquals(_cs106ClearedCombat, combatIdentity))
-                    {
-                        _cs106ClearedCombat = combatIdentity;
-                        KernelPlanner.Reset();
-                        KernelPlanner.DiscardConfirmation();
-                        BotChoicePlanSync.Cancel();
-                        BotTurnStartChoiceSync.Reset();
-                    }
-                    kernelStatus = KernelCombatPlanner.Status.Fallback;
-                    joint = null;
-                }
-                else if (BotChoicePlanSync.Resume(combat, out joint, out resumedPotion))
+                // Finish an acknowledged action before asking either solver for another one.
+                if (BotChoicePlanSync.Resume(combat, out joint, out resumedPotion))
                     kernelStatus = joint is not null || resumedPotion is not null
                         ? KernelCombatPlanner.Status.Ready : KernelCombatPlanner.Status.Pending;
-                else if (botsIdle && !KernelPlanner.IsSearching)
+                else if (botsIdle && (!UseHotSolver || !humansFinished) && !KernelPlanner.IsSearching && !HotPlanner.IsSearching)
                 {
                     if (++_idleSkips % 40 == 0) ReportIdleIdle();
                     KernelPlanner.Reset();
-                    // No poll this tick, so nothing else will clear the last
-                    // decision, and the paths below would read it as if it were
-                    // still current. The reviewed boss fight hung on exactly that:
-                    // the confirmed bottle had already been drunk, and re-enqueuing
-                    // it threw once every two seconds instead of ending the turn.
                     KernelPlanner.DiscardConfirmation();
                     kernelStatus = KernelCombatPlanner.Status.Fallback;
                     joint = null;
                 }
-                else kernelStatus = KernelPlanner.Poll(combat, eligible, manager.ActionQueueSet.NextActionId,
-                    BotCooperation.FocusTarget, humansFinished, teamDifficulty, out joint);
+                else kernelStatus = PollCombat(combat, eligible, manager.ActionQueueSet.NextActionId,
+                    humansFinished, teamDifficulty, out joint, out resumedPotion, out hotEnd);
             }
             catch (Exception error)
             {
                 Report(error);
+                HotPlanner.Cancel();
                 KernelPlanner.Reset();
+                KernelPlanner.DiscardConfirmation();
                 kernelStatus = KernelCombatPlanner.Status.Fallback;
                 joint = null;
                 resumedPotion = null;
             }
             if (kernelStatus == KernelCombatPlanner.Status.Pending) return;
-            if (cs106Active && cs106Decision is { } driverDecision)
+            if (hotEnd is not null)
             {
-                if (driverDecision.EndTurn && humansFinished)
+                if (humansFinished)
                 {
-                    Log.Info($"CoopBots cs106: end turn seat={driverDecision.Player.NetId}");
-                    var endAction = new EndPlayerTurnAction(driverDecision.Player,
-                        driverDecision.Player.PlayerCombatState!.TurnNumber);
-                    EnqueueAs.Invoke(manager.ActionQueueSynchronizer,
-                        new object[] { endAction, driverDecision.Player.NetId });
+                    var end = new EndPlayerTurnAction(hotEnd, hotEnd.PlayerCombatState!.TurnNumber);
+                    EnqueueAs.Invoke(manager.ActionQueueSynchronizer, new object[] { end, hotEnd.NetId });
+                    Log.Info($"CoopBots cs106: end turn seat={hotEnd.NetId}");
                     _lastProgressAt = ClockMs;
-                    _idleLast = false;
-                    Pacing.MarkAction(ClockMs, _planStartedAt);
-                    return;
                 }
-                if (driverDecision.Potion is { } driverPotion
-                    && TryUsePotion(driverPotion, driverDecision.Target))
-                {
-                    BotCooperation.LastAction = "cs106 用药：" + driverPotion.Id.Entry;
-                    Log.Info($"CoopBots cs106 potion: {driverPotion.Id.Entry}");
-                    _lastProgressAt = ClockMs;
-                    _idleLast = false;
-                    Pacing.MarkAction(ClockMs, _planStartedAt);
-                    return;
-                }
+                _idleLast = !humansFinished;
+                Pacing.MarkAction(ClockMs, _planStartedAt);
+                return;
             }
             // HumanFinisherHints alone publishes verified, current-board requests.
             // Free potion actions are taken before card planning: a rescue potion
@@ -465,7 +392,7 @@ public static class BotRuntime
             // DropContinuation, so HasPendingStep goes false and the planners speak on the next tick.
             var scriptInFlight = KernelPlanner.HasPendingStep;
             var legacyPlan = !scriptInFlight && (kernelStatus != KernelCombatPlanner.Status.Ready || joint is null);
-            var earlyPotion = legacyPlan && !cs106Active
+            var earlyPotion = legacyPlan && resumedPotion is null
                 ? BotPotionPlanner.Choose(eligible, state.Players, NoPlayableCards(eligible))
                 : null;
             // The PLAN's own potion step wins over the standalone rescue heuristic. Both
@@ -526,14 +453,6 @@ public static class BotRuntime
             if (legacyPlan)
                 foreach (var player in eligible)
                 {
-                    if (cs106Active)
-                    {
-                        if (cs106Decision is { Card: { } driverCard } picked
-                            && ReferenceEquals(picked.Player, player))
-                            candidates.Add((player,
-                                new BotBrain.CombatMove(driverCard, picked.Target, 1000, "cs106")));
-                        continue;
-                    }
                     try
                     {
                         var progress = TurnState[player.NetId];
@@ -553,11 +472,11 @@ public static class BotRuntime
             var planningFailed = false;
             try
             {
-                if (legacyPlan && !cs106Active)
+                if (legacyPlan)
                     joint = TeamCombatPlanner.Choose(eligible, state.Players, BotCooperation.FocusTarget);
             }
             catch (Exception error) { Report(error); planningFailed = true; }
-            if (!cs106Active && joint is null && !planningFailed)
+            if (joint is null && !planningFailed)
             {
                 // Add the partial-effect scan on top of the normal candidates. It
                 // used to clear them, so when no team plan existed the only moves
@@ -622,19 +541,6 @@ public static class BotRuntime
                     return;
                 }
                 _badPlans = 0;
-                if (cs106Active && cs106Decision is { } cs106State
-                    && ReferenceEquals(cs106State.Player, best.Player))
-                {
-                    Log.Info($"CoopBots cs106: seat={cs106State.Player.NetId} "
-                        + $"card={chosen.Id.Entry} target={best.Move.Target?.CombatId} "
-                        + $"choices={(cs106State.ChoiceSession is null ? 0 : 1)}");
-                    // Local choice plan for menu-bearing v1.0.6 cards. Remote
-                    // transport of this plan is not wired yet.
-                    if (cs106State.ChoiceSession is { } choiceSession)
-                        CombatSolver106ChoiceInstall.Install(choiceSession);
-                    else
-                        CombatSolver106ChoiceInstall.Clear();
-                }
                 if (best.Move.Choices is { Count: > 0 }
                     && !BotChoicePlanSync.Prepare(new TeamCombatPlanner.Decision(best.Player, best.Move, joint?.PlannedCards ?? 1), combat)) return;
                 var cardAction = new PlayCardAction(chosen, best.Move.Target);
@@ -656,7 +562,7 @@ public static class BotRuntime
                 // fallback kind on the move that followed is what makes the
                 // difference between "out of cards" and "found nothing better".
                 var viaKernel = kernelStatus == KernelCombatPlanner.Status.Ready && joint is not null;
-                var attribution = viaKernel ? "kernel" : KernelPlanner.LastNoAction switch
+                var attribution = viaKernel ? (best.Move.Reason == "cs106" ? "cs106" : "kernel") : KernelPlanner.LastNoAction switch
                 {
                     KernelCombatPlanner.NoActionKind.Idle => "legacy:kernel-idle",
                     KernelCombatPlanner.NoActionKind.Tie => "legacy:kernel-tie",
@@ -876,11 +782,15 @@ public static class BotRuntime
     {
         try
         {
-            if (potion.Owner is not { } owner || !owner.Potions.Contains(potion))
+            if (potion.Owner is not { } owner || !owner.Potions.Contains(potion)
+                || !owner.CanUseOrRemovePotions || potion.IsQueued || potion.HasBeenRemovedFromState
+                || !potion.PassesCustomUsabilityCheck)
             {
-                Log.Warn($"CoopBots dropped a potion plan it no longer holds: {potion.Id.Entry}.");
+                Log.Warn($"CoopBots cannot submit the planned potion: {potion.Id.Entry}.");
                 return false;
             }
+            if (target is null && potion.IsValidTarget(owner.Creature)) target = owner.Creature;
+            if (!potion.IsValidTarget(target)) return false;
             potion.EnqueueManualUse(target);
             return true;
         }
@@ -894,6 +804,7 @@ public static class BotRuntime
     private static void Reset()
     {
         if (_runIdentity is null && _combatIdentity is null) return;
+        ResetHotPlanner();
         _runIdentity = null; _combatIdentity = null;
         TurnState.Clear(); _nextActionAt = _nextErrorAt = DateTime.MinValue; _badPlans = 0; _lastProgressAt = ClockMs;
         _planStartedAt = 0;
