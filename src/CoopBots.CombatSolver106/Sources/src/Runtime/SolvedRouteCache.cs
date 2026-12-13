@@ -17,6 +17,7 @@ namespace CombatSolver;
 internal sealed class SolvedRouteCache
 {
     private const int MaximumEntries = 64;
+    private const int IdentitySchema = 2;
     private readonly Lazy<string> _path;
 
     internal SolvedRouteCache(string path)
@@ -37,8 +38,6 @@ internal sealed class SolvedRouteCache
         ModLoadState state,
         Guid[] Assemblies);
 
-    // Property names, casing, and declaration order must match the original anonymous
-    // cache-identity object exactly so persisted route cache filenames remain compatible.
     private sealed record CacheIdentityPayload(
         int Schema,
         Guid Solver,
@@ -71,14 +70,176 @@ internal sealed class SolvedRouteCache
         int AcceptableBattleHpLoss,
         bool StopAtAcceptableBattleHpLoss,
         bool PredictPotionReward,
+        bool EnableTurnBoundaryRollouts,
+        int TranspositionEntryLimit,
         int TranspositionPruningDisabledMask,
+        bool DetailedDiagnostics,
+        int MaxDegreeOfParallelism,
         bool FixedBudget,
-        int? BudgetOverrideMilliseconds);
+        int? BudgetOverrideMilliseconds,
+        bool AdaptiveEscalationEnabled,
+        double MaxCombatSolveSeconds,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        double UnwonExtendMaxSeconds = 0d,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        int? PostPassEarlyStopMaxHpLoss = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        double PostPassEarlyStopMinSeconds = 0d,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        double WinStagnationStopSeconds = 0d,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        double PaidPotionStagnationStopSeconds = 0d,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        double WinStagnationMinSeconds = 0d,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool DeterministicNodeBudgetEnabled = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool EnableDetNodeStagnation = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        int DeterministicWinStagnationPasses = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        int DeterministicPaidPotionStagnationPasses = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        long DeterministicWinStagnationNodes = 0L,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        long DeterministicPaidPotionStagnationNodes = 0L,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        long DeterministicMinNodesBeforeEarlyStop = 0L,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        int? DeterministicHallwayEarlyStopMaxHpLoss = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        long DeterministicBaseTotalNodes = 0L,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        long DeterministicUnwonExtendTotalNodes = 0L,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        int DeterministicWidthCeilingOverride = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        int DeterministicUnwonMemberNodeCeiling = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool DeterministicWidenUnwonOnHorizonStop = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        int? DeterministicSafetyWatchdogMilliseconds = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool? EnableAnytimePortfolio = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        long? PortfolioMaxTotalExpandedNodes = null);
+
+    private static CacheIdentityPayload BuildIdentityPayload(
+        Guid solverMvid,
+        Guid gameMvid,
+        ModIdentity[] mods,
+        string seed,
+        int currentActIndex,
+        int totalFloor,
+        int ascensionLevel,
+        HotCombatRulesSnapshot rules,
+        string? encounter,
+        string[] modifiers,
+        byte[] native,
+        string stateText,
+        BattleDamageSnapshot damage,
+        SearchPolicySnapshot policy)
+    {
+        bool detEnabled = policy.DeterministicNodeBudgetEnabled;
+        bool detStag = detEnabled && policy.EnableDetNodeStagnation;
+        long detBaseNodes = detEnabled ? Math.Max(0L, policy.DeterministicBaseTotalNodes) : 0L;
+        long detExtendNodes = detEnabled && detBaseNodes > 0L && policy.DeterministicUnwonExtendTotalNodes > detBaseNodes
+            ? policy.DeterministicUnwonExtendTotalNodes
+            : 0L;
+        return new CacheIdentityPayload(
+            Schema: IdentitySchema,
+            Solver: solverMvid,
+            Game: gameMvid,
+            Mods: mods,
+            Seed: seed,
+            CurrentActIndex: currentActIndex,
+            TotalFloor: totalFloor,
+            AscensionLevel: ascensionLevel,
+            Rules: rules,
+            Encounter: encounter,
+            Modifiers: modifiers,
+            Native: native,
+            StateText: stateText,
+            damage: damage,
+            Profile: policy.Profile,
+            PotionPolicy: policy.PotionPolicy,
+            Directives: policy.PotionStrategy.Directives,
+            PotionThresholdOverrides: policy.PotionStrategy.Thresholds.Overrides,
+            GrowthBudgets: policy.GrowthBudgets,
+            RelicTargets: policy.RelicTargets,
+            Act3BossStrategy: policy.Act3BossStrategy,
+            BrightestFlameMaxHpLossLimit: policy.BrightestFlameMaxHpLossLimit,
+            GrowthOpportunityTargets: policy.GrowthOpportunityTargets,
+            IgnoreLongTermRewards: policy.IgnoreLongTermRewards,
+            IncludeTurnSetup: policy.IncludeTurnSetup,
+            TheftPolicy: policy.TheftPolicy,
+            ActTransitionBossHpStrategy: policy.ActTransitionBossHpStrategy,
+            FinalBossHpStrategy: policy.FinalBossHpStrategy,
+            AcceptableBattleHpLoss: policy.AcceptableBattleHpLoss,
+            StopAtAcceptableBattleHpLoss: policy.StopAtAcceptableBattleHpLoss,
+            PredictPotionReward: policy.PredictPotionReward,
+            EnableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
+            TranspositionEntryLimit: policy.TranspositionEntryLimit,
+            TranspositionPruningDisabledMask: policy.TranspositionPruningDisabledMask,
+            DetailedDiagnostics: policy.DetailedDiagnostics,
+            MaxDegreeOfParallelism: policy.MaxDegreeOfParallelism,
+            FixedBudget: policy.FixedBudget,
+            BudgetOverrideMilliseconds: policy.BudgetOverrideMilliseconds,
+            AdaptiveEscalationEnabled: policy.AdaptiveEscalationEnabled,
+            MaxCombatSolveSeconds: policy.MaxCombatSolveSeconds,
+            UnwonExtendMaxSeconds: policy.UnwonExtendMaxSeconds == 0d ? 0d : policy.UnwonExtendMaxSeconds,
+            PostPassEarlyStopMaxHpLoss: policy.PostPassEarlyStopMaxHpLoss,
+            PostPassEarlyStopMinSeconds: policy.PostPassEarlyStopMinSeconds == 0d ? 0d : policy.PostPassEarlyStopMinSeconds,
+            WinStagnationStopSeconds: policy.WinStagnationStopSeconds == 0d ? 0d : policy.WinStagnationStopSeconds,
+            PaidPotionStagnationStopSeconds: policy.PaidPotionStagnationStopSeconds == 0d ? 0d : policy.PaidPotionStagnationStopSeconds,
+            WinStagnationMinSeconds: policy.WinStagnationMinSeconds == 0d ? 0d : policy.WinStagnationMinSeconds,
+            DeterministicNodeBudgetEnabled: detEnabled,
+            EnableDetNodeStagnation: detStag,
+            DeterministicWinStagnationPasses: detStag ? Math.Max(0, policy.DeterministicWinStagnationPasses) : 0,
+            DeterministicPaidPotionStagnationPasses: detStag ? Math.Max(0, policy.DeterministicPaidPotionStagnationPasses) : 0,
+            DeterministicWinStagnationNodes: detStag ? Math.Max(0L, policy.DeterministicWinStagnationNodes) : 0L,
+            DeterministicPaidPotionStagnationNodes: detStag ? Math.Max(0L, policy.DeterministicPaidPotionStagnationNodes) : 0L,
+            DeterministicMinNodesBeforeEarlyStop: detEnabled ? Math.Max(0L, policy.DeterministicMinNodesBeforeEarlyStop) : 0L,
+            DeterministicHallwayEarlyStopMaxHpLoss: detEnabled && policy.DeterministicHallwayEarlyStopMaxHpLoss is int hm && hm >= 0 ? hm : null,
+            DeterministicBaseTotalNodes: detBaseNodes,
+            DeterministicUnwonExtendTotalNodes: detExtendNodes,
+            DeterministicWidthCeilingOverride: detEnabled && policy.DeterministicWidthCeilingOverride > 0 ? policy.DeterministicWidthCeilingOverride : 0,
+            DeterministicUnwonMemberNodeCeiling: detEnabled && policy.DeterministicUnwonMemberNodeCeiling > 0 ? policy.DeterministicUnwonMemberNodeCeiling : 0,
+            DeterministicWidenUnwonOnHorizonStop: detEnabled && policy.DeterministicWidenUnwonOnHorizonStop,
+            DeterministicSafetyWatchdogMilliseconds: detEnabled && policy.DeterministicSafetyWatchdogMilliseconds is int wd && wd > 0 ? wd : null,
+            EnableAnytimePortfolio: detEnabled ? policy.EnableAnytimePortfolio : null,
+            PortfolioMaxTotalExpandedNodes: detEnabled ? policy.PortfolioMaxTotalExpandedNodes : null);
+    }
+
+    internal static byte[] SerializeFixedIdentityForTest(
+        Guid solverMvid,
+        Guid gameMvid,
+        SearchPolicySnapshot policy,
+        string seed = "FIXED_SEED",
+        string? encounter = "TEST_ENCOUNTER")
+    {
+        CacheIdentityPayload payload = BuildIdentityPayload(
+            solverMvid: solverMvid,
+            gameMvid: gameMvid,
+            mods: Array.Empty<ModIdentity>(),
+            seed: seed,
+            currentActIndex: 0,
+            totalFloor: 1,
+            ascensionLevel: 0,
+            rules: new HotCombatRulesSnapshot(default, 0, 0, null),
+            encounter: encounter,
+            modifiers: Array.Empty<string>(),
+            native: Array.Empty<byte>(),
+            stateText: string.Empty,
+            damage: new BattleDamageSnapshot(0, 0, 0, Array.Empty<string>(), 0),
+            policy: policy);
+        return JsonSerializer.SerializeToUtf8Bytes(payload);
+    }
 
     internal static void WarmUpSerializer()
     {
         CacheIdentityPayload dummy = new(
-            Schema: 1,
+            Schema: IdentitySchema,
             Solver: typeof(SolvedRouteCache).Module.ModuleVersionId,
             Game: typeof(CombatState).Module.ModuleVersionId,
             Mods: Array.Empty<ModIdentity>(),
@@ -109,19 +270,50 @@ internal sealed class SolvedRouteCache
             AcceptableBattleHpLoss: 0,
             StopAtAcceptableBattleHpLoss: true,
             PredictPotionReward: false,
+            EnableTurnBoundaryRollouts: true,
+            TranspositionEntryLimit: SearchPolicySnapshot.DefaultTranspositionEntryLimit,
             TranspositionPruningDisabledMask: 0,
+            DetailedDiagnostics: false,
+            MaxDegreeOfParallelism: 1,
             FixedBudget: false,
-            BudgetOverrideMilliseconds: null);
+            BudgetOverrideMilliseconds: null,
+            AdaptiveEscalationEnabled: true,
+            MaxCombatSolveSeconds: SearchPolicySnapshot.DefaultMaxCombatSolveSeconds,
+            UnwonExtendMaxSeconds: 0d,
+            PostPassEarlyStopMaxHpLoss: null,
+            PostPassEarlyStopMinSeconds: 0d,
+            WinStagnationStopSeconds: 0d,
+            PaidPotionStagnationStopSeconds: 0d,
+            WinStagnationMinSeconds: 0d,
+            DeterministicNodeBudgetEnabled: false,
+            EnableDetNodeStagnation: false,
+            DeterministicWinStagnationPasses: 0,
+            DeterministicPaidPotionStagnationPasses: 0,
+            DeterministicWinStagnationNodes: 0L,
+            DeterministicPaidPotionStagnationNodes: 0L,
+            DeterministicMinNodesBeforeEarlyStop: 0L,
+            DeterministicHallwayEarlyStopMaxHpLoss: null,
+            DeterministicBaseTotalNodes: 0L,
+            DeterministicUnwonExtendTotalNodes: 0L,
+            DeterministicWidthCeilingOverride: 0,
+            DeterministicUnwonMemberNodeCeiling: 0,
+            DeterministicWidenUnwonOnHorizonStop: false,
+            DeterministicSafetyWatchdogMilliseconds: null,
+            EnableAnytimePortfolio: null,
+            PortfolioMaxTotalExpandedNodes: null);
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(dummy);
         _ = SHA256.HashData(bytes);
     }
 
-    public static SolvedRouteCache Capture(
+    public static SolvedRouteCache? CaptureHotKernel(
         CombatState state,
         CombatRootSnapshot root,
         SearchPolicySnapshot policy,
         BattleDamageSnapshot damage)
     {
+        if (policy.VerifyIncrementalSearch || policy.MeasurePhasePerformance)
+            return null;
+
         PacketWriter writer = new() { WarnOnGrow = false };
         NetFullCombatState native = NetFullCombatState.FromRun(state.RunState, justFinishedAction: null);
         // These network sequencing counters change on reload without changing combat.
@@ -135,45 +327,25 @@ internal sealed class SolvedRouteCache
         // Freeze all live-state and Godot-API fields on the main thread, then defer
         // JSON serialization + SHA256 hashing until Path is first read on the worker thread.
         string cacheDirectory = ProjectSettings.GlobalizePath("user://combat-solver-routes");
-        CacheIdentityPayload payload = new(
-            Schema: 1,
-            Solver: typeof(SolvedRouteCache).Module.ModuleVersionId,
-            Game: typeof(CombatState).Module.ModuleVersionId,
-            Mods: ModManager.Mods.Select(mod => new ModIdentity(
+        CacheIdentityPayload payload = BuildIdentityPayload(
+            solverMvid: typeof(SolvedRouteCache).Module.ModuleVersionId,
+            gameMvid: typeof(CombatState).Module.ModuleVersionId,
+            mods: ModManager.Mods.Select(mod => new ModIdentity(
                 mod.manifest?.id,
                 mod.version?.ToString(),
                 mod.state,
                 mod.assemblies.Select(assembly => assembly.ManifestModule.ModuleVersionId).ToArray())).ToArray(),
-            Seed: state.RunState.Rng.StringSeed,
-            CurrentActIndex: state.RunState.CurrentActIndex,
-            TotalFloor: state.RunState.TotalFloor,
-            AscensionLevel: state.RunState.AscensionLevel,
-            Rules: root.Rules,
-            Encounter: state.Encounter?.Id.Entry,
-            Modifiers: state.Modifiers.Select(modifier => modifier.Id.Entry).ToArray(),
-            Native: writer.Buffer.AsSpan(0, writer.BytePosition).ToArray(),
-            StateText: root.ContinuationStamp.StateText,
+            seed: state.RunState.Rng.StringSeed,
+            currentActIndex: state.RunState.CurrentActIndex,
+            totalFloor: state.RunState.TotalFloor,
+            ascensionLevel: state.RunState.AscensionLevel,
+            rules: root.Rules,
+            encounter: state.Encounter?.Id.Entry,
+            modifiers: state.Modifiers.Select(modifier => modifier.Id.Entry).ToArray(),
+            native: writer.Buffer.AsSpan(0, writer.BytePosition).ToArray(),
+            stateText: root.ContinuationStamp.StateText,
             damage: damage,
-            Profile: policy.Profile,
-            PotionPolicy: policy.PotionPolicy,
-            Directives: policy.PotionStrategy.Directives,
-            PotionThresholdOverrides: policy.PotionStrategy.Thresholds.Overrides,
-            GrowthBudgets: policy.GrowthBudgets,
-            RelicTargets: policy.RelicTargets,
-            Act3BossStrategy: policy.Act3BossStrategy,
-            BrightestFlameMaxHpLossLimit: policy.BrightestFlameMaxHpLossLimit,
-            GrowthOpportunityTargets: policy.GrowthOpportunityTargets,
-            IgnoreLongTermRewards: policy.IgnoreLongTermRewards,
-            IncludeTurnSetup: policy.IncludeTurnSetup,
-            TheftPolicy: policy.TheftPolicy,
-            ActTransitionBossHpStrategy: policy.ActTransitionBossHpStrategy,
-            FinalBossHpStrategy: policy.FinalBossHpStrategy,
-            AcceptableBattleHpLoss: policy.AcceptableBattleHpLoss,
-            StopAtAcceptableBattleHpLoss: policy.StopAtAcceptableBattleHpLoss,
-            PredictPotionReward: policy.PredictPotionReward,
-            TranspositionPruningDisabledMask: policy.TranspositionPruningDisabledMask,
-            FixedBudget: policy.FixedBudget,
-            BudgetOverrideMilliseconds: policy.BudgetOverrideMilliseconds);
+            policy: policy);
 
         return new SolvedRouteCache(() =>
         {

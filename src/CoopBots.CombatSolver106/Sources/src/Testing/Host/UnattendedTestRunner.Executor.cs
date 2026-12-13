@@ -3,6 +3,7 @@ using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Settings;
@@ -83,7 +84,14 @@ internal sealed partial class UnattendedTestRunner
             if (request.ScenarioId == "BUG-REPORT-UPLOAD")
             {
                 await runner.AssertBugReportUploadBoundariesAsync();
+                await SolverOverlay.ExerciseTextInputHotkeysForTesting(NGame.Instance!);
+                runner._completedChecks.Add("BugReportUpload:TextInputHotkeys");
                 return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId is "WORLDLINE-COMPARISON" or "WORLDLINE-FLEE" or "WORLDLINE-DEPLOYMENT-DRIFT")
+            {
+                await runner.AssertWorldlineComparisonAsync(combatState, player);
+                return Observation(combatEnded: !CombatManager.Instance.IsInProgress);
             }
             if (request.ScenarioId == "SHOWCASE-ROUTE-IMPORT-V0111")
             {
@@ -93,15 +101,6 @@ internal sealed partial class UnattendedTestRunner
             }
             if (request.ScenarioId == "SHOWCASE-BUNDLE-IMPORT-V0111")
                 return Observation(combatEnded: false);
-
-            if (request.VerifyInCombatRustKernelContract)
-            {
-                runner.SetStage("verify_in_combat_rust_kernel_contract");
-                if (!request.PreserveNativeCombatStateForTest && !runner.HasNativeRecording)
-                    SolverController.BeginCombat(combatState);
-                await runner.RunInCombatRustKernelContractAsync(combatState, player);
-                return Observation(combatEnded: false);
-            }
 
             if (request.StopAfterCombatRootSnapshotAssertion)
                 return Observation(combatEnded: runner.HasNativeRecording && !CombatManager.Instance.IsInProgress);

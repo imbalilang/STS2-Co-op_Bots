@@ -56,6 +56,19 @@ internal sealed class HotRules
     // Encounter & search pruning metadata
     public HotDominionId Dominion { get; init; }
     public bool HasAnyHealOrUnknownGeneration { get; init; }
+    public bool HasNonPotionHealOrUnknownGeneration { get; init; }
+    private bool? _hasNonDeathSaveHealOrUnknown;
+    public bool HasNonDeathSaveHealOrUnknown
+    {
+        get => _hasNonDeathSaveHealOrUnknown ?? HasAnyHealOrUnknownGeneration;
+        init => _hasNonDeathSaveHealOrUnknown = value;
+    }
+    private bool? _hasNonPotionNonDeathSaveHealOrUnknown;
+    public bool HasNonPotionNonDeathSaveHealOrUnknown
+    {
+        get => _hasNonPotionNonDeathSaveHealOrUnknown ?? HasNonPotionHealOrUnknownGeneration;
+        init => _hasNonPotionNonDeathSaveHealOrUnknown = value;
+    }
     public bool HasRenewablePotionShapedRock { get; init; }
     public bool IsFurCoatActiveInCurrentRoom { get; init; }
     public bool IsBossEncounter { get; init; }
@@ -68,6 +81,57 @@ internal sealed class HotRules
     public int InitialEncounterMonsterCount { get; init; }
     public int CurrentActIndex { get; init; }
     public int TotalFloor { get; init; }
+    /// <summary>
+    /// True iff any card (including detached / HistoryCourse cards), power, or active non-death-save relic
+    /// (excluding <c>LizardTail</c>) has an actual healing channel (<c>CanHealPlayer</c>) or <c>Alchemize</c>,
+    /// independent of pure random card-generation cards like <c>Discovery</c>.
+    /// Used by <c>PracticalZeroLoss</c> so <c>0 HP loss, 0 potion</c> wins stop practically when no healing
+    /// or potion-generation upside exists, while L2/L3 certified bounds still use <see cref="HasNonPotionNonDeathSaveHealOrUnknown"/>.
+    /// </summary>
+    private readonly bool? _hasNonPotionNonDeathSaveHeal;
+    public bool HasNonPotionNonDeathSaveHeal
+    {
+        get => _hasNonPotionNonDeathSaveHeal ?? HasNonPotionNonDeathSaveHealOrUnknown;
+        init => _hasNonPotionNonDeathSaveHeal = value;
+    }
+
+    /// <summary>
+    /// True iff any card across live piles, <c>DetachedCards</c>, or <c>HistoryCourseCard</c> is <c>Alchemize</c>.
+    /// Guarantees paid-track <c>Dead</c> shortcuts stay consistent with detached/history sources.
+    /// </summary>
+    public bool HasAlchemizeSource { get; init; }
+
+    /// <summary>
+    /// True iff any card across live piles, <c>DetachedCards</c>, or <c>HistoryCourseCard</c> can increment
+    /// <c>CombatHotState.Growth[0..10]</c> (e.g. <c>HandOfGreed</c>, <c>TheHunt</c>, <c>Feed</c>, <c>Royalties</c>,
+    /// <c>Alchemize</c>, <c>GeneticAlgorithm</c>, <c>TheScythe</c>, <c>Goopy</c>, <c>ForbiddenGrimoire</c>,
+    /// <c>MadScience</c>, <c>ShowOff</c>).
+    /// </summary>
+    public bool HasGrowthSource { get; init; }
+
+    private HotSubtreeCapabilityTable? _subtreeCapabilities;
+
+    /// <summary>
+    /// Precomputed zero-allocation transitive-closure capability table over all frozen combat generation pools.
+    /// Eagerly populated by <see cref="HotRootBuilder"/> and lazily built for synthetic test rules.
+    /// </summary>
+    public HotSubtreeCapabilityTable SubtreeCapabilities
+    {
+        get
+        {
+            HotSubtreeCapabilityTable? table = Volatile.Read(ref _subtreeCapabilities);
+            if (table != null)
+                return table;
+            HotSubtreeCapabilityTable built = HotSubtreeReachability.BuildCapabilityTable(this);
+            return Interlocked.CompareExchange(ref _subtreeCapabilities, built, null) ?? built;
+        }
+        init => _subtreeCapabilities = value;
+    }
+
+    public bool HasRootSubtreeHazards { get; internal set; }
+    public HotSubtreeHazardFlags RootSubtreeHazardsWithGrowth { get; internal set; }
+    public HotSubtreeHazardFlags RootSubtreeHazardsIgnoreGrowth { get; internal set; }
+
     public int PostCombatRelicUnconditionalHeal { get; init; }
     public int PostCombatRelicWoundedHeal { get; init; }
     public int PostCombatRelicWoundedHpPercent { get; init; }
@@ -124,8 +188,57 @@ internal sealed class HotRules
     public bool HasBurningBlood { get; init; }
     public bool HasOddMushroom { get; init; }
     public bool HasPaperFrog { get; init; }
+    public bool HasPaperKraneRelic { get; init; }
     public bool HasPaperPhrog => HasPaperFrog || HasRelic(HotRelicId.PaperPhrog);
-    public bool HasPaperKrane => HasRelic(HotRelicId.PaperKrane);
+    public bool HasPaperKrane => HasPaperKraneRelic || HasRelic(HotRelicId.PaperKrane);
+
+    private int _canOmitMonsterLogOverflowState;
+
+    /// <summary>
+    /// True iff every compiled monster state machine in this encounter has at most 64 nodes (covered by
+    /// <c>HotEnemy.EverUsedMovesMask</c>) and all repeat/cooldown lookbacks fit inside
+    /// <c>HotEnemy.RecentMoves[8]</c>, making inline state a 100% exact sufficient statistic for AI rolls.
+    /// </summary>
+    public bool CanOmitMonsterLogOverflow
+    {
+        get
+        {
+            int state = Volatile.Read(ref _canOmitMonsterLogOverflowState);
+            if (state != 0)
+                return state > 0;
+            bool ok = ComputeCanOmitMonsterLogOverflow();
+            Volatile.Write(ref _canOmitMonsterLogOverflowState, ok ? 1 : -1);
+            return ok;
+        }
+    }
+
+    private bool ComputeCanOmitMonsterLogOverflow()
+    {
+        HotMonsterMachine[] machines = MonsterMachines;
+        for (int m = 0; m < machines.Length; m++)
+        {
+            HotMonsterNode[] nodes = machines[m].Nodes;
+            if (nodes.Length > 64)
+                return false;
+            for (int n = 0; n < nodes.Length; n++)
+            {
+                HotMonsterNode node = nodes[n];
+                byte[] maxTimes = node.BranchMaxTimes;
+                for (int b = 0; b < maxTimes.Length; b++)
+                {
+                    if (maxTimes[b] > HotLimits.MaxMonsterRecentMoves)
+                        return false;
+                }
+                byte[] cooldowns = node.BranchCooldowns;
+                for (int b = 0; b < cooldowns.Length; b++)
+                {
+                    if (cooldowns[b] > HotLimits.MaxMonsterRecentMoves)
+                        return false;
+                }
+            }
+        }
+        return true;
+    }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool IsRootEnemySlot(byte enemySlot, uint combatId)

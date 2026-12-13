@@ -1,5 +1,6 @@
 using System.Reflection;
 using CoopBots;
+using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -20,6 +21,12 @@ using MegaCrit.Sts2.Core.Unlocks;
 
 internal static class MultiHumanScenarios
 {
+    private static int botCancellations;
+    private static void CountCancellation(Player player, MapVote? destination)
+    {
+        if (!destination.HasValue && BotRegistry.IsBot(player.NetId)) ++botCancellations;
+    }
+
     internal static void Run()
     {
         var host = Player.CreateForNewRun<Deprived>(UnlockState.all, 1);
@@ -84,10 +91,38 @@ internal static class MultiHumanScenarios
         maps.PlayerVotedForMapCoord(host, run.MapLocation, a);
         maps.PlayerVotedForMapCoord(guest, run.MapLocation, b);
         maps.PlayerVotedForMapCoord(bot, run.MapLocation, a);
-        maps.PlayerVotedForMapCoord(bot2, run.MapLocation, b);
+        // As of 0.115 the last vote closes the ballot even on the client.
+        // The guest can still change their mind while bot2 hasn't voted.
         maps.PlayerVotedForMapCoord(guest, run.MapLocation, a);
-        Check(maps.GetVote(bot) is null && maps.GetVote(bot2) is null && maps.GetVote(host).Equals(a),
+        Check(maps.GetVote(bot) is null && maps.GetVote(guest).Equals(a) && maps.GetVote(host).Equals(a),
             "A guest changing their vote must invalidate all bot votes while preserving the other human's vote.");
+        maps.PlayerVotedForMapCoord(bot2, run.MapLocation, b);
+        maps.PlayerVotedForMapCoord(guest, run.MapLocation, null);
+        // RED skipping null destinations: Withdrawing a vote to buy an item must clear the derived vote.
+        Check(maps.GetVote(bot2) is null && maps.GetVote(guest) is null && maps.GetVote(host).Equals(a),
+            "Withdrawing a vote to buy an item must clear the derived vote.");
+        var observer = new Harmony("coopbots.test.map-cancellations");
+        observer.Patch(AccessTools.Method(typeof(MapSelectionSynchronizer), nameof(MapSelectionSynchronizer.PlayerVotedForMapCoord)),
+            prefix: new HarmonyMethod(typeof(MultiHumanScenarios), nameof(CountCancellation)));
+        try
+        {
+            botCancellations = 0;
+            maps.PlayerVotedForMapCoord(bot, run.MapLocation, a);
+            maps.PlayerVotedForMapCoord(bot2, run.MapLocation, b);
+            maps.PlayerVotedForMapCoord(guest, run.MapLocation, b);
+            // RED cancelling one bot: A final human vote must invalidate both stale bot votes before the ballot closes.
+            Check(botCancellations == 2 && maps.GetVote(bot) is null && maps.GetVote(bot2) is null
+                && maps.GetVote(host).Equals(a) && maps.GetVote(guest).Equals(b),
+                "A final human vote must invalidate both stale bot votes before the ballot closes.");
+            maps.PlayerVotedForMapCoord(bot, run.MapLocation, a);
+            maps.PlayerVotedForMapCoord(bot2, run.MapLocation, b);
+            maps.PlayerVotedForMapCoord(guest, run.MapLocation, a);
+            // RED without the 0.115 lock check: Late votes must not dispatch bot cancellations after voting closes.
+            Check(botCancellations == 2 && maps.GetVote(bot).Equals(a) && maps.GetVote(bot2).Equals(b)
+                && maps.GetVote(host).Equals(a) && maps.GetVote(guest).Equals(b),
+                "Late votes must not dispatch bot cancellations after voting closes.");
+        }
+        finally { observer.UnpatchAll(observer.Id); }
         var eventVotes = new List<uint?> { 0, 1, 0, 1 };
         typeof(BotBrain).Assembly.GetType("CoopBots.HumanEventVotePatch")!
             .GetMethod("Prefix", BindingFlags.Static | BindingFlags.NonPublic)!

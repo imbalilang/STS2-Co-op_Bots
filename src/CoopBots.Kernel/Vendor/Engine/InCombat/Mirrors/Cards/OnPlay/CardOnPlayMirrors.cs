@@ -75,6 +75,8 @@ internal static partial class CardOnPlayMirrors
         registry.Register<HowlFromBeyond>(GeneralCardMirrors.GeneralAttackOnPlay);
         registry.Register<Mangle>(GeneralCardMirrors.GeneralAttackOnPlay);
         registry.Register<IAmInvincible>(GeneralCardMirrors.GeneralBlockOnPlay);
+        registry.Register<HarmonicShield>(PlayHarmonicShield);
+        registry.Register<SteadyCadence>(PlaySteadyCadence);
         registry.Register<AstralPulse>(BespokeCardMirrors.AstralPulseOnPlay);
         registry.Register<BoneShards>(BespokeCardMirrors.BoneShardsOnPlay);
         registry.Register<DaggerSpray>(BespokeCardMirrors.DaggerSprayOnPlay);

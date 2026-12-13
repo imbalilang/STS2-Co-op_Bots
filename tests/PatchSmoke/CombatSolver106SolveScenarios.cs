@@ -11,12 +11,13 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Models.Monsters;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 
 /// <summary>
-/// Migration stage 3 probe: drive the vendored v1.0.6 search library end to end
+/// Migration stage 3 probe: drive the vendored v1.1.1 search library end to end
 /// for one seat of a real multiplayer CombatState. Builds the upstream root
 /// snapshot, a minimal display-name table and the production search policy,
 /// then runs HotSearchCoordinator.Solve and inspects the returned plan. This is
@@ -99,7 +100,7 @@ internal static class CombatSolver106SolveScenarios
             "plan actions must start at the captured turn");
 
         Console.WriteLine(
-            $"PASS: v1.0.6 search solved seat {ps[0].NetId}: actions={result.BestNode.Actions.Count}, "
+            $"PASS: v1.1.1 search solved seat {ps[0].NetId}: actions={result.BestNode.Actions.Count}, "
             + $"score={result.BestNode.Score:F0}, projected_hp_lost={result.ProjectedBattleHpLost}, "
             + $"potions={result.PotionCount}.");
 
@@ -217,32 +218,101 @@ internal static class CombatSolver106SolveScenarios
         {
             var shield = combat.CreateCard<HarmonicShield>(owner);
             owner.PlayerCombatState!.Hand.AddInternal(shield);
+            var cadence = combat.CreateCard<SteadyCadence>(owner);
+            owner.PlayerCombatState.Hand.AddInternal(cadence);
+            for (int i = 0; i < 3; ++i)
+                owner.PlayerCombatState.DrawPile.AddInternal(combat.CreateCard<DefendIronclad>(owner));
+            ModelDb.Power<DexterityPower>().ToMutable().ApplyInternal(owner.Creature, 2, true);
             void Start(CardModel card) => history.CardPlayStarted(combat, new CardPlay {
                 Card = card, Player = card.Owner, Target = null, ResultPile = PileType.Discard,
                 Resources = new() { EnergySpent = 0, EnergyValue = 0, StarsSpent = 0, StarValue = 0 },
                 IsAutoPlay = false, PlayIndex = 0, PlayCount = 1 });
             Start(combat.CreateCard<ChoKi>(owner));
             Start(combat.CreateCard<WahBlast>(ally));
+            CheckCardPreviews(combat, owner, shield, cadence);
             var root = KernelSession.Capture(combat);
             decimal Shield(KernelSession branch)
             {
                 var card = branch.Simulator.State.FindCard(shield)!;
                 Check(CoopBots.Kernel.Vendor.CalculatedVarSpecRegistry.TryCalculate(
-                    card.Preview.DynamicVars.CalculatedBlock, branch.Simulator, card, null, out var block),
-                    "Harmonic Shield must have a branch-local calculated block");
+                    (MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedVar)card.Preview.DynamicVars["CalculatedBlockGains"],
+                    branch.Simulator, card, null, out var block),
+                    "Harmonic Shield must have a branch-local block gain count");
                 return block;
             }
             var baseBlock = shield.DynamicVars.CalculationBase.BaseValue;
             var native = baseBlock + shield.DynamicVars["CalculationExtra"].BaseValue
-                * MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodiesThisTurn(owner);
+                * MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodyCount(owner);
             var next = root.Fork();
             ((CoopBots.Kernel.Vendor.SimulatedCombatState)next.Simulator.State.CombatState).BeginSideTurn(owner.Creature);
             // RED: CombatSolver106 solve: Harmonic Shield must forget prior-turn melodies in the advanced fork only
             Check(Shield(root) == native && native > baseBlock && Shield(next) == baseBlock,
                 "Harmonic Shield must forget prior-turn melodies in the advanced fork only");
+            // RED with one gain: CombatSolver106 solve: each Harmonic Shield gain must apply Dexterity separately:
+            var block = root.Fork();
+            Check(block.Play(shield, null, out var why)
+                && block.Block(owner.Creature) == 3 * (shield.DynamicVars.Block.IntValue + 2),
+                "each Harmonic Shield gain must apply Dexterity separately: " + why);
+            // RED drawing zero: CombatSolver106 solve: Steady Cadence must draw before clearing only its owner's melodies:
+            var draw = root.Fork();
+            Check(draw.Play(cadence, null, out why)
+                && draw.Hand(owner).Count == root.Hand(owner).Count - 1 + 2
+                && Shield(draw) == baseBlock && Shield(root) == native
+                && ((CoopBots.Kernel.Vendor.SimulatedCombatState)draw.Simulator.State.CombatState).MelodyCount(ally) == 1,
+                "Steady Cadence must draw before clearing only its owner's melodies: " + why);
+            // RED ignoring loss: CombatSolver106 solve: capture must replay melody loss in order and freeze the original history
+            history.MelodiesLost(combat, owner);
+            Start(combat.CreateCard<WahBlast>(owner));
+            var afterLoss = KernelSession.Capture(combat);
+            Check(Shield(afterLoss) == baseBlock + MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodyCount(owner)
+                && Shield(afterLoss) == baseBlock + 1 && Shield(root.Fork()) == native,
+                "capture must replay melody loss in order and freeze the original history");
+            // RED at fixed count 1: CombatSolver106 solve: Sculpting Strike+ must resolve one two-card menu for each pair of three cards
+            var strike = combat.CreateCard<SculptingStrike>(owner);
+            strike.UpgradeInternal();
+            strike.FinalizeUpgradeInternal();
+            owner.PlayerCombatState.Hand.AddInternal(strike);
+            var choice = KernelSession.Capture(combat);
+            var branches = choice.CardBranches(strike, choice.Enemies.Single()).ToArray();
+            Check(branches.Length == 3 && branches.All(b => b.Boundary.Length == 0
+                && b.Choices is [{ Minimum: 2, Maximum: 2, Cards.Count: 2 }]
+                && b.State.Hand(owner).Count(card => b.State.Simulator.State.FindCard(card)!.Preview.Keywords
+                    .Contains(CardKeyword.Ethereal)) == 2),
+                "Sculpting Strike+ must resolve one two-card menu for each pair of three cards");
+            Console.WriteLine("PASS: v0.115 party play resolves repeated block, melody loss, draw and Sculpting Strike+.");
+            // RED without the participant filter: CombatSolver106 solve: Tainted must expire only for participants starting their turn
+            ModelDb.Power<TaintedPower>().ToMutable().ApplyInternal(owner.Creature, 2, true);
+            ModelDb.Power<TaintedPower>().ToMutable().ApplyInternal(ally.Creature, 1, true);
+            var extraTurn = KernelSession.Capture(combat).Fork().Simulator;
+            var state = (CoopBots.Kernel.Vendor.SimulatedCombatState)extraTurn.State.CombatState;
+            CoopBots.Kernel.Vendor.TurnStartPowerSupport.TriggerBeforeSideTurnStart(extraTurn, state, [owner.Creature]);
+            Check(state.GetAmount<TaintedPower>(owner.Creature) == 0
+                && state.GetAmount<TaintedPower>(ally.Creature) == 1,
+                "Tainted must expire only for participants starting their turn");
             Console.WriteLine("PASS: party projection matches native melody ownership and resets the next turn independently.");
         }
         finally { while (entries.Count > originalCount) entries.RemoveAt(entries.Count - 1); }
+    }
+
+    // RED: CombatSolver106 solve: v0.115 card preview mismatch: TWIN_SHOT, WAH_KI, TIMBER, HARMONIC_SHIELD, STEADY_CADENCE
+    private static void CheckCardPreviews(CombatState combat, Player owner, CardModel shield, CardModel cadence)
+    {
+        var issues = new List<string>();
+        foreach (var card in new CardModel[] { combat.CreateCard<TwinShot>(owner), combat.CreateCard<WahKi>(owner) })
+        {
+            var facts = CoopBots.GeniusCombatStrategy.Analyze(card, null, 3, 1);
+            if (facts.Hits != card.DynamicVars.HitCount.IntValue
+                || facts.TotalDamage != card.DynamicVars.Damage.IntValue * facts.Hits)
+                issues.Add(card.Id.Entry);
+        }
+        var timber = combat.CreateCard<Timber>(owner);
+        if (CoopBots.GeniusCombatStrategy.Analyze(timber, null, 3, 1).DamagePerEnemy != timber.DynamicVars.Damage.IntValue)
+            issues.Add(timber.Id.Entry);
+        if (CoopBots.GeniusCombatStrategy.Analyze(shield, null, 3, 1).Block != 3 * (double)shield.DynamicVars.Block.PreviewValue)
+            issues.Add(shield.Id.Entry);
+        if (CoopBots.GeniusCombatStrategy.Analyze(cadence, null, 3, 1).Draw != 2)
+            issues.Add(cadence.Id.Entry);
+        Check(issues.Count == 0, "v0.115 card preview mismatch: " + string.Join(", ", issues));
     }
 
     private static SolverDisplayNames EmptyDisplayNames()

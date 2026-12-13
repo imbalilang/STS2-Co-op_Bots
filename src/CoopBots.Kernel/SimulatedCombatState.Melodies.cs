@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Text;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Combat.History;
 using MegaCrit.Sts2.Core.Combat.History.Entries;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -15,20 +16,26 @@ internal sealed partial class SimulatedCombatState
 
     internal int MelodyCount(Player player) => BitOperations.PopCount((uint)MelodyMask(player));
 
+    internal void LoseMelodies(Player player) => (_melodiesThisTurn ??= [])[player.Creature] = 0;
+
     private int MelodyMask(Player player)
     {
         if (_melodiesThisTurn?.TryGetValue(player.Creature, out var mask) == true) return mask;
-        mask = CaptureMelodies(_rootHistory.CardPlaysStarted, this, player);
+        mask = CaptureMelodies(_rootHistory.MelodyEntries, this, player);
         (_melodiesThisTurn ??= [])[player.Creature] = mask;
         return mask;
     }
 
-    private static int CaptureMelodies(IEnumerable<CardPlayStartedEntry> history, ICombatState combat, Player player)
+    private static int CaptureMelodies(IEnumerable<CombatHistoryEntry> history, ICombatState combat, Player player)
     {
         var mask = 0;
         foreach (var entry in history)
-            if (entry.CardPlay.Player == player && entry.HappenedThisTurn(combat))
-                mask |= MelodyTags(entry.CardPlay.Card);
+        {
+            if (entry is MelodiesLostEntry && entry.Actor == player.Creature && entry.HappenedThisTurn(combat))
+                mask = 0;
+            else if (entry is CardPlayStartedEntry play && play.CardPlay.Player == player && entry.HappenedThisTurn(combat))
+                mask |= MelodyTags(play.CardPlay.Card);
+        }
         return mask;
     }
 

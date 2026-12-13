@@ -1,11 +1,14 @@
 [h1]Co-op Bots / 联机机器人[/h1]
 为《杀戮尖塔 2》的官方多人房间加入 AI 队友。Bot 使用真实玩家席位，动作通过游戏队列同步；所有真人需安装相同版本。
 
-[h2]最新更新：0.41.1（2026-12-04）[/h2]
-适配游戏 v0.114.0 和 RitsuLib 0.6.16。CombatSolver v1.0.6 在后台为各 Bot 席位求解，共享一次思考预算。主机出手前重新核对盘面、目标和席位归属。没有得到本回合首步时会重新规划。
-带选牌菜单的卡牌和药水按动作编号同步。即使下一步计划先到达，较慢的客户端也能给前一步选中正确的实体牌。真人收回席位后由游戏界面接管。另修复 Harmonic Shield 与 Rhythm Strike 跨回合累计旋律的问题。
-918 项完整回归通过。单客户端 Steam A10 四 Bot 候选实测推进到第 4 层，四席均实际出牌。双物理客户端交接与整塔通关率尚待验证。
-[url=https://github.com/imbalilang/STS2-Co-op_Bots/releases/tag/v0.41.1]GitHub 安装包与完整更新说明[/url]
+[h2]最新更新：0.41.2（2026-12-14）[/h2]
+[b]适用游戏 v0.115.0（Steam public-beta）。请全队使用同一游戏分支和 MOD 版本，并启用 RitsuLib。[/b]
+修复带 Bot 的队伍离开商店时可能一直等待的问题。真人购物撤票或改票时，Bot 会重新投票。全员锁票后保留原结果。
+更新多人事件选项同步。修正旋律清空、连续格挡、抽牌和额外回合中的状态结算，支持雕琢打击+ 一次选两张牌。
+逐席战斗求解升级至 CombatSolver v1.1.1。修正 Twin Shot、Wah Ki 和 Timber 的伤害估值。游戏通过 MOD 清单加载内核。
+
+[b]English[/b]
+Version 0.41.2 requires Slay the Spire 2 v0.115.0 on the Steam public-beta branch. Enable RitsuLib and use the same game and mod versions on every client. This update fixes shop exits and map voting, updates multiplayer events, and improves card choices and combat predictions with CombatSolver v1.1.1.
 
 [h2]此前公开快照（2026-10-13）[/h2]
 公开当前算法、Agent 规范与技能、完整回归和 Steam 实机测试管线，邀请社区共同优化。GitHub 源码更新与工坊安装包身份分别核对。
@@ -16,10 +19,10 @@ v21 修复多人初始化抽弃牌能力等待问题，历史完整回归887项�
 在官方多人大厅添加 Bot，并调整节奏与性能预算。
 Flash / Pro / Cheated 共用算法；档位影响节奏与思考预算，Cheated 另有金币加成。
 支持全 Bot 与真人/Bot 混合桌。联合规划考虑各席生命、共享易伤/虚弱、格挡与真人输入变化；局外可处理奖励、商店、事件、营地和路线建议。
-CombatSolver v1.0.6 为各席提供战斗首步。真人仍在行动、集火、队友目标和跨回合菜单会使用多人规划器。局外构筑结合卡组结构、实际升级差分与资源启动。
+CombatSolver v1.1.1 为各席提供战斗首步。真人仍在行动、集火、队友目标和跨回合菜单会使用多人规划器。局外构筑结合卡组结构、实际升级差分与资源启动。
 
 [h2]依赖与兼容[/h2]
-需要游戏 v0.114.0 与 RitsuLib 0.6.16+ 的兼容变体。请订阅并启用 RitsuLib，所有真人保持相同 MOD 版本。
+需要游戏 v0.115.0（public-beta）。请订阅并启用 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3747602295]RitsuLib[/url]，本版使用 RitsuLib 0.6.21 验证。
 本项目不随包分发游戏或 RitsuLib 程序集。手动安装时将 CoopBots.dll、CoopBots.Kernel.dll、CoopBots.CombatSolver106.dll 和 mod_manifest.json 放入 mods/CoopBots。
 多人同步或游戏版本变化可能需要更新兼容层；问题反馈请附 MOD/游戏版本和匿名化日志。
 

@@ -77,7 +77,6 @@ internal sealed record SolverSettingsData
     public int? LegacyDeepMaxHandChoiceBranchesPerAction { get => null; init { if (!SearchMaxHandChoiceBranchesPerAction.HasValue) SearchMaxHandChoiceBranchesPerAction = value; } }
     public bool SolverDisabled { get; init; }
     public bool AutomaticCalculationEnabled { get; init; } = true;
-    public bool UseRustCombatKernel { get; init; } = true;
     public bool AutoEnableFullAuto { get; init; }
     public bool OnlineStatisticsEnabled { get; init; } = true;
     public bool StopFullAutoOnCombatEnd { get; init; }
@@ -114,6 +113,30 @@ internal sealed record SolverSettingsData
     public bool StopAtAcceptableBattleHpLoss { get; init; } = true;
     public int PerformanceMigrationVersion { get; init; }
     public int MaxCombatSolveSeconds { get; init; } = SolverSettings.DefaultMaxCombatSolveSeconds;
+    [JsonIgnore]
+    public int? LiveNormalMaxCombatSolveSeconds { get; init; }
+    [JsonIgnore]
+    public int? LiveEliteMaxCombatSolveSeconds { get; init; }
+    [JsonIgnore]
+    public int? LiveBossMaxCombatSolveSeconds { get; init; }
+    [JsonIgnore]
+    public int LiveBossUnwonExtendMaxSeconds { get; init; }
+    [JsonIgnore]
+    public int LiveEliteUnwonExtendMaxSeconds { get; init; }
+    [JsonIgnore]
+    public bool LiveHallwayEarlyStopEnabled { get; init; }
+    [JsonIgnore]
+    public int LiveNormalEarlyStopHpLoss { get; init; }
+    [JsonIgnore]
+    public double LiveNormalEarlyStopMinSeconds { get; init; }
+    [JsonIgnore]
+    public double LiveNormalWinStagnationSeconds { get; init; }
+    [JsonIgnore]
+    public double LiveEliteWinStagnationSeconds { get; init; }
+    [JsonIgnore]
+    public double LiveBossWinStagnationSeconds { get; init; }
+    [JsonIgnore]
+    public double LivePaidPotionStagnationMultiplier { get; init; } = 1.5d;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SolverPerformancePreset? PerformancePreset { get; init; }
     public int? SearchMaxDegreeOfParallelism { get; init; }
@@ -169,20 +192,31 @@ internal sealed record SolverSettingsSnapshot(
     public bool PredictPotionReward { get; init; }
     public PotionHpThresholds PotionThresholds { get; init; } = PotionHpThresholds.Default;
     public int MaxCombatSolveSeconds { get; init; } = SolverSettings.DefaultMaxCombatSolveSeconds;
+    public int? LiveNormalMaxCombatSolveSeconds { get; init; }
+    public int? LiveEliteMaxCombatSolveSeconds { get; init; }
+    public int? LiveBossMaxCombatSolveSeconds { get; init; }
+    public int LiveBossUnwonExtendMaxSeconds { get; init; }
+    public int LiveEliteUnwonExtendMaxSeconds { get; init; }
+    public bool LiveHallwayEarlyStopEnabled { get; init; }
+    public int LiveNormalEarlyStopHpLoss { get; init; }
+    public double LiveNormalEarlyStopMinSeconds { get; init; }
+    public double LiveNormalWinStagnationSeconds { get; init; }
+    public double LiveEliteWinStagnationSeconds { get; init; }
+    public double LiveBossWinStagnationSeconds { get; init; }
+    public double LivePaidPotionStagnationMultiplier { get; init; } = 1.5d;
     public bool AdaptiveEscalationEnabled { get; init; } = true;
-    public bool UseRustCombatKernel { get; init; } = true;
 }
 
 internal static class SolverSettings
 {
-    public const int MinimumMaxCombatSolveSeconds = 1;
-    public const int MaximumMaxCombatSolveSeconds = 600;
-    public const int DefaultMaxCombatSolveSeconds = 30;
+    public const int MinimumMaxCombatSolveSeconds = (int)SearchPolicySnapshot.MinMaxCombatSolveSeconds;
+    public const int MaximumMaxCombatSolveSeconds = (int)SearchPolicySnapshot.MaxMaxCombatSolveSeconds;
+    public const int DefaultMaxCombatSolveSeconds = (int)SearchPolicySnapshot.DefaultMaxCombatSolveSeconds;
     public const int MaximumAcceptableBattleHpLoss = 100_000;
     public const float MinimumOverlayWidth = 400f;
     public const float MinimumOverlayHeight = 300f;
     public const float MaximumOverlaySize = 100_000f;
-    internal const int CurrentPerformanceMigrationVersion = 248;
+    internal const int CurrentPerformanceMigrationVersion = 251;
     private static readonly SolverPerformanceValues LowPerformance = new(
         new SolverSearchProfile(
             BeamWidth: 45,
@@ -238,13 +272,12 @@ internal static class SolverSettings
     {
         string path = ProjectSettings.GlobalizePath(SettingsUri);
         bool persisted = File.Exists(path);
+        string? rawJson = persisted ? File.ReadAllText(path) : null;
         SolverSettingsData loaded = persisted
-            ? JsonSerializer.Deserialize<SolverSettingsData>(File.ReadAllText(path), JsonOptions)
+            ? JsonSerializer.Deserialize<SolverSettingsData>(rawJson!, JsonOptions)
                 ?? throw new InvalidDataException("CombatSolver settings file contained null.")
             : new SolverSettingsData();
         SolverSettingsData migrated = ApplyCurrentPerformanceMigration(loaded);
-        if (Entry.IsLiveAutoPilotMode)
-            migrated = migrated with { UseRustCombatKernel = false };
         Validate(migrated);
         lock (Sync)
         {
@@ -279,7 +312,6 @@ internal static class SolverSettings
             $"ignore_long_term_rewards={migrated.IgnoreLongTermRewards.ToString().ToLowerInvariant()} " +
             $"brightest_flame_max_hp_loss_limit={migrated.BrightestFlameMaxHpLossLimit?.ToString() ?? "-"} " +
             $"max_combat_solve_seconds={effective.MaxCombatSolveSeconds} " +
-            $"use_rust_combat_kernel={migrated.UseRustCombatKernel} " +
             $"max_dop={effective.SearchMaxDegreeOfParallelism} " +
             $"search_budget_ms={effective.Profile.SoftTimeBudgetMilliseconds} " +
             $"deployment_fast_mode={migrated.DeploymentFastMode} " +
@@ -337,8 +369,19 @@ internal static class SolverSettings
             PredictPotionReward = data.PredictPotionReward,
             PotionThresholds = ResolvePotionThresholds(data),
             MaxCombatSolveSeconds = data.MaxCombatSolveSeconds,
+            LiveNormalMaxCombatSolveSeconds = data.LiveNormalMaxCombatSolveSeconds,
+            LiveEliteMaxCombatSolveSeconds = data.LiveEliteMaxCombatSolveSeconds,
+            LiveBossMaxCombatSolveSeconds = data.LiveBossMaxCombatSolveSeconds,
+            LiveBossUnwonExtendMaxSeconds = data.LiveBossUnwonExtendMaxSeconds,
+            LiveEliteUnwonExtendMaxSeconds = data.LiveEliteUnwonExtendMaxSeconds,
+            LiveHallwayEarlyStopEnabled = data.LiveHallwayEarlyStopEnabled,
+            LiveNormalEarlyStopHpLoss = data.LiveNormalEarlyStopHpLoss,
+            LiveNormalEarlyStopMinSeconds = data.LiveNormalEarlyStopMinSeconds,
+            LiveNormalWinStagnationSeconds = data.LiveNormalWinStagnationSeconds,
+            LiveEliteWinStagnationSeconds = data.LiveEliteWinStagnationSeconds,
+            LiveBossWinStagnationSeconds = data.LiveBossWinStagnationSeconds,
+            LivePaidPotionStagnationMultiplier = data.LivePaidPotionStagnationMultiplier,
             AdaptiveEscalationEnabled = true,
-            UseRustCombatKernel = data.UseRustCombatKernel,
         };
     }
 
@@ -527,11 +570,7 @@ internal static class SolverSettings
             _current = data;
     }
 
-    internal static SolverSettingsData CreateLiveDefaults()
-        => CreateCurrentDefaults() with
-        {
-            UseRustCombatKernel = false,
-        };
+    internal static SolverSettingsData CreateLiveDefaults() => CreateCurrentDefaults();
 
     internal static SolverSettingsData RoundTripForTesting(SolverSettingsData data)
         => JsonSerializer.Deserialize<SolverSettingsData>(
@@ -614,6 +653,61 @@ internal static class SolverSettings
             MinimumMaxCombatSolveSeconds,
             MaximumMaxCombatSolveSeconds,
             nameof(data.MaxCombatSolveSeconds));
+        ValidateRange(
+            data.LiveNormalMaxCombatSolveSeconds,
+            MinimumMaxCombatSolveSeconds,
+            MaximumMaxCombatSolveSeconds,
+            nameof(data.LiveNormalMaxCombatSolveSeconds));
+        ValidateRange(
+            data.LiveEliteMaxCombatSolveSeconds,
+            MinimumMaxCombatSolveSeconds,
+            MaximumMaxCombatSolveSeconds,
+            nameof(data.LiveEliteMaxCombatSolveSeconds));
+        ValidateRange(
+            data.LiveBossMaxCombatSolveSeconds,
+            MinimumMaxCombatSolveSeconds,
+            MaximumMaxCombatSolveSeconds,
+            nameof(data.LiveBossMaxCombatSolveSeconds));
+        ValidateRange(
+            data.LiveBossUnwonExtendMaxSeconds,
+            0,
+            MaximumMaxCombatSolveSeconds,
+            nameof(data.LiveBossUnwonExtendMaxSeconds));
+        ValidateRange(
+            data.LiveEliteUnwonExtendMaxSeconds,
+            0,
+            MaximumMaxCombatSolveSeconds,
+            nameof(data.LiveEliteUnwonExtendMaxSeconds));
+        ValidateRange(
+            data.LiveNormalEarlyStopHpLoss,
+            0,
+            100,
+            nameof(data.LiveNormalEarlyStopHpLoss));
+        ValidateRange(
+            data.LiveNormalEarlyStopMinSeconds,
+            0d,
+            60d,
+            nameof(data.LiveNormalEarlyStopMinSeconds));
+        ValidateRange(
+            data.LiveNormalWinStagnationSeconds,
+            0d,
+            60d,
+            nameof(data.LiveNormalWinStagnationSeconds));
+        ValidateRange(
+            data.LiveEliteWinStagnationSeconds,
+            0d,
+            120d,
+            nameof(data.LiveEliteWinStagnationSeconds));
+        ValidateRange(
+            data.LiveBossWinStagnationSeconds,
+            0d,
+            300d,
+            nameof(data.LiveBossWinStagnationSeconds));
+        ValidateRange(
+            data.LivePaidPotionStagnationMultiplier,
+            1.0d,
+            3.0d,
+            nameof(data.LivePaidPotionStagnationMultiplier));
         ValidateRange(data.SearchTimeLimitSeconds, 0.1d, 600d, nameof(data.SearchTimeLimitSeconds));
         ValidateRange(
             data.SearchMaxDegreeOfParallelism,
@@ -699,7 +793,7 @@ internal static class SolverSettings
 
     private static void ValidateRange(double? value, double minimum, double maximum, string name)
     {
-        if (value is { } actual && (actual < minimum || actual > maximum || double.IsNaN(actual)))
+        if (value is { } actual && (!double.IsFinite(actual) || actual < minimum || actual > maximum))
             throw new InvalidDataException($"{name} must be between {minimum} and {maximum}.");
     }
 
@@ -743,30 +837,41 @@ internal static class SolverSettings
 
     private static SolverSettingsData ApplyCurrentPerformanceMigration(SolverSettingsData data)
     {
-        if (data.PerformanceMigrationVersion >= CurrentPerformanceMigrationVersion)
+        int initialVersion = data.PerformanceMigrationVersion;
+        if (initialVersion >= CurrentPerformanceMigrationVersion)
             return data;
 
-        int solveSeconds = data.PerformanceMigrationVersion == 247
-            && data.MaxCombatSolveSeconds == 4
-                ? DefaultMaxCombatSolveSeconds
-                : data.MaxCombatSolveSeconds is >= MinimumMaxCombatSolveSeconds
-                  and <= MaximumMaxCombatSolveSeconds
-                    ? data.MaxCombatSolveSeconds
-                    : DefaultMaxCombatSolveSeconds;
+        if (initialVersion < 248)
+        {
+            int solveSeconds = initialVersion == 247
+                && data.MaxCombatSolveSeconds == 4
+                    ? DefaultMaxCombatSolveSeconds
+                    : data.MaxCombatSolveSeconds is >= MinimumMaxCombatSolveSeconds
+                      and <= MaximumMaxCombatSolveSeconds
+                        ? data.MaxCombatSolveSeconds
+                        : DefaultMaxCombatSolveSeconds;
+            data = data with
+            {
+                MaxCombatSolveSeconds = solveSeconds,
+                PerformancePreset = null,
+                SearchTimeLimitSeconds = null,
+                SearchBeamWidth = null,
+                SearchPotionFreeBeamWidth = null,
+                SearchPotionBeamWidth = null,
+                SearchMaxExpandedNodes = null,
+                SearchMaxCardBranchesPerNode = null,
+                SearchMaxPileChoiceBranchesPerAction = null,
+                SearchMaxHandChoiceBranchesPerAction = null,
+                ShowBattleDamagePerformanceHint = false,
+            };
+        }
+
+        if (initialVersion is 248 or 249 && data.MaxCombatSolveSeconds == 30)
+            data = data with { MaxCombatSolveSeconds = DefaultMaxCombatSolveSeconds };
+
         return data with
         {
             PerformanceMigrationVersion = CurrentPerformanceMigrationVersion,
-            MaxCombatSolveSeconds = solveSeconds,
-            PerformancePreset = null,
-            SearchTimeLimitSeconds = null,
-            SearchBeamWidth = null,
-            SearchPotionFreeBeamWidth = null,
-            SearchPotionBeamWidth = null,
-            SearchMaxExpandedNodes = null,
-            SearchMaxCardBranchesPerNode = null,
-            SearchMaxPileChoiceBranchesPerAction = null,
-            SearchMaxHandChoiceBranchesPerAction = null,
-            ShowBattleDamagePerformanceHint = false,
         };
     }
 

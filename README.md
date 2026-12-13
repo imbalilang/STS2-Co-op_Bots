@@ -4,15 +4,16 @@
 
 Configurable AI teammates for Slay the Spire 2's official multiplayer lobbies. Contributions from developers and coding agents are welcome; start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 最新更新 / Latest：0.41.1（2026-12-04）
+## 最新更新 / Latest：0.41.2（2026-12-14）
 
-适配游戏 **v0.114.0** 和 **RitsuLib 0.6.16**。CombatSolver **v1.0.6** 在后台为可行动的 Bot 席位求解，共享一次思考预算。主机比较各席首步，提交前会核对盘面、目标和席位归属。
+请在 Steam 中选择 **public-beta**，启用 **RitsuLib** 并让全队使用相同的 MOD 版本。此版使用游戏 v0.115.0 与 RitsuLib 0.6.21 验证。
 
-- 真人仍在行动、显式集火、队友牌及需要跨回合选牌的动作会交给多人规划器。低性能档沿用分帧计算。
-- 带菜单的牌和药水使用原生动作编号同步选择。较慢的客户端能分别应答先后到达的菜单，同名卡牌按实际选中的实例结算。
-- 修正多人模拟对旋律的计算。Harmonic Shield 与 Rhythm Strike 只计算当前角色本回合奏过的不同旋律。
+- 适配《杀戮尖塔 2》v0.115.0（Steam public-beta），逐席战斗求解升级至 CombatSolver v1.1.1。游戏通过 MOD 清单加载两个内核程序集。
+- 修复带 Bot 的队伍离开商店时可能一直等待的问题。真人购物撤票或改票时，Bot 会重新投票。全员锁票后保留原结果。
+- 按新版逐席处理事件选项。修正旋律清空、连续格挡、抽牌和额外回合中的状态结算，支持雕琢打击+ 一次选两张牌。
+- 修正 Twin Shot 与 Wah Ki 的连击估值，避免把 Timber 的击杀追伤计入首击。
 
-本次候选通过 918 项完整回归。Steam A10 四 Bot 实测中，四个席位均实际出牌并推进到第 4 层。实测使用一台客户端，两台物理客户端交接和整塔通关率尚待验证。[完整变更](CHANGELOG.md)
+本版通过 Steam 创意工坊更新。[完整变更](CHANGELOG.md)
 
 ## 上次迁移记录：0.41.0（2026-11-30）
 
@@ -35,7 +36,7 @@ Configurable AI teammates for Slay the Spire 2's official multiplayer lobbies. C
 
 ## 使用
 
-需要本地游戏 **v0.114.0** 和 **RitsuLib 0.6.16+** 的兼容变体。所有真人使用相同的 MOD 版本；RitsuLib 不随本项目二进制分发。
+需要游戏 **v0.115.0（public-beta）** 与兼容的 RitsuLib。请单独安装并启用 RitsuLib。
 
 - 在官方多人大厅添加 Bot，可调整节奏和性能预算。
 - Flash、Pro、Cheated 共用算法；档位影响节奏、预算，Cheated 另有金币加成。

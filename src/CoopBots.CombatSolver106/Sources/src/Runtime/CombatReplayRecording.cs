@@ -87,8 +87,19 @@ internal sealed class CombatReplayRecording : IDisposable
 
     public void MarkIncomplete(string reason) => _incompleteReason ??= reason;
 
+    internal static uint? PeekNextChoiceId(Player player)
+    {
+        CombatReplayRecording? recording = _pending;
+        if (recording == null || recording._disposed || recording.IncompleteReason != null
+            || !CombatManager.Instance.IsInProgress
+            || RunManager.Instance.CardSelectorStack.GetSelector(player) != null)
+            return null;
+        return recording._choices!.ChoiceIds.Count == 0 ? 0 : recording._choices.ChoiceIds[0];
+    }
+
     internal static void ObserveChoiceCandidates(NativeChoiceSurfaceKind surface, Player player,
-        IReadOnlyList<CardModel> cards, int minimum, int maximum, string source)
+        IReadOnlyList<CardModel> cards, int minimum, int maximum, string source,
+        uint? explicitChoiceId = null)
     {
         CombatReplayRecording? recording = _pending;
         if (recording == null || recording._disposed || recording.IncompleteReason != null
@@ -96,13 +107,35 @@ internal sealed class CombatReplayRecording : IDisposable
             || RunManager.Instance.CardSelectorStack.GetSelector(player) != null)
             return;
         if (cards.Count > 256) { recording.MarkIncomplete("choice_candidates_limit"); return; }
-        if (recording._choiceContexts.Count >= 256) { recording.MarkIncomplete("pending_choice_context_limit"); return; }
-        uint choiceId = recording._choices!.ChoiceIds.Count == 0 ? 0 : recording._choices.ChoiceIds[0];
-        recording._choiceContexts[choiceId] = new RecordedChoiceContext(surface.ToString(), source, minimum, maximum,
+        uint choiceId = explicitChoiceId
+            ?? (recording._choices!.ChoiceIds.Count == 0 ? 0 : recording._choices.ChoiceIds[0]);
+        if (!recording._choiceContexts.ContainsKey(choiceId) && recording._choiceContexts.Count >= 256)
+        {
+            recording.MarkIncomplete("pending_choice_context_limit");
+            return;
+        }
+        recording._choiceContexts[choiceId] = BuildRecordedChoiceContext(surface, cards, minimum, maximum, source);
+    }
+
+    internal static void UpdatePendingChoiceCandidates(uint choiceId, NativeChoiceSurfaceKind surface, Player player,
+        IReadOnlyList<CardModel> cards, int minimum, int maximum, string source)
+    {
+        CombatReplayRecording? recording = _pending;
+        if (recording == null || recording._disposed || recording.IncompleteReason != null
+            || !CombatManager.Instance.IsInProgress
+            || RunManager.Instance.CardSelectorStack.GetSelector(player) != null
+            || !recording._choiceContexts.ContainsKey(choiceId))
+            return;
+        if (cards.Count > 256) { recording.MarkIncomplete("choice_candidates_limit"); return; }
+        recording._choiceContexts[choiceId] = BuildRecordedChoiceContext(surface, cards, minimum, maximum, source);
+    }
+
+    private static RecordedChoiceContext BuildRecordedChoiceContext(NativeChoiceSurfaceKind surface,
+        IReadOnlyList<CardModel> cards, int minimum, int maximum, string source)
+        => new(surface.ToString(), source, minimum, maximum,
             cards.Select((card, index) => new RecordedCardIdentity(index, card.Id.ToString(),
                 NetCombatCardDb.Instance.TryGetCardId(card, out uint id) ? id : null,
                 card.CurrentUpgradeLevel, HotImportSupport.FormatLiveChoiceCardKey(card))).ToArray());
-    }
 
     // Called on the main thread. Records and origin bytes are immutable after capture.
     public Task<RecordedCombatArchive> CaptureAsync()
@@ -138,7 +171,7 @@ internal sealed class CombatReplayRecording : IDisposable
                 playerId = action.OwnerId, eventType = CombatReplayEventType.GameAction,
                 action = action.ToNetAction(),
             }, action is ReadyToBeginEnemyTurnAction ? "system"
-                : SolverController.IsDeploying ? "solver" : "player", action.ToString());
+                : SolverController.IsDeploying ? "solver" : "player", action.ToString(), queuedAction: action);
         }
         else
         {
@@ -167,7 +200,8 @@ internal sealed class CombatReplayRecording : IDisposable
                 _choiceContexts.Remove(choiceId, out RecordedChoiceContext? context) ? context : null);
     }
 
-    private void Record(CombatReplayEvent value, string origin, string? description, RecordedChoiceContext? choiceContext = null)
+    private void Record(CombatReplayEvent value, string origin, string? description,
+        RecordedChoiceContext? choiceContext = null, GameAction? queuedAction = null)
     {
         SolverController.ObserveCombatInput(origin);
         long sequence = _eventCursor++;
@@ -183,6 +217,10 @@ internal sealed class CombatReplayRecording : IDisposable
         _events.TryAppend(captured, checked(payload.Length + (description?.Length ?? 0) * 2
             + (choiceContext?.Options.Sum(option => option.State.Length * 2 + 128) ?? 0)));
         _inputOrigins[origin] = _inputOrigins.GetValueOrDefault(origin) + 1;
+        if (queuedAction != null && value.action is { } netAction)
+            SolverController.RecordWorldlineAction(this, queuedAction, netAction, origin, sequence);
+        if (value.playerChoiceResult is { } choice)
+            SolverController.RecordWorldlineChoice(this, choice, choiceContext, origin, sequence, captured.DuringActionId);
         TestObserver?.Invoke(captured);
         long elapsed = Stopwatch.GetTimestamp() - started;
         _captureTicks += elapsed;

@@ -14,7 +14,7 @@ namespace CombatSolver.HotKernel;
 /// </summary>
 internal static class HotMonsters
 {
-    private const int InfiniteHpSentinel = 999_999_999;
+    internal const int InfiniteHpSentinel = 999_999_999;
     private const short SyntheticReviveNodeSentinel = -2;
 
     // -------------------------------------------------------------------------
@@ -163,7 +163,7 @@ internal static class HotMonsters
                             AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Wound, HotPileKind.Discard, painfulStabs * playerUnblockedHits, randomPos: false);
                     }
 
-                    // SuckPower: gain Strength for each hit that dealt unblocked damage to player or pet.
+                    // SuckPower: gain Strength for each hit that dealt unblocked damage to a non-pet target (player body, including pet overflow).
                     if (suckTriggeredHits > 0 && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
                     {
                         int suck = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.SuckPower);
@@ -852,7 +852,9 @@ internal static class HotMonsters
         if (playerUnblocked > 0)
             playerUnblockedHits++;
 
-        if (playerUnblocked > 0 || ostyUnblocked > 0 || wuppyUnblocked > 0)
+        // STS2 0.115.0 SuckPower.cs:32-43: trigger only when a non-pet receiver took unblocked damage > 0
+        // (pet-only hits do not trigger; overflow reaching the player body does trigger).
+        if (playerUnblocked > 0)
             suckTriggeredHits++;
 
         return (s.Player.Flags & HotCreatureFlags.Alive) != 0
@@ -2186,18 +2188,18 @@ internal static class HotMonsters
             case HotMonsterId.GremlinMerc:
                 if (moveId == "DOUBLE_SMASH_MOVE")
                 {
-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
+                    if (!isBlitz && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0) RecordThievery(ref s, rules, dealerSlot);
                     ApplyPlayerDebuff(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.WeakPower, 2);
                     return true;
                 }
                 if (moveId == "GIMME_MOVE")
                 {
-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
+                    if (!isBlitz && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0) RecordThievery(ref s, rules, dealerSlot);
                     return true;
                 }
                 if (moveId == "HEHE_MOVE")
                 {
-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
+                    if (!isBlitz && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0) RecordThievery(ref s, rules, dealerSlot);
                     ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.StrengthPower, 2);
                     return true;
                 }
@@ -3106,6 +3108,10 @@ internal static class HotMonsters
         byte sourceSlot,
         bool defensive)
     {
+        // STS2 0.115.0 Fabricator.cs:112: guard spawn and MonsterAi RNG roll on live combat and living Fabricator.
+        if (HotCombatEngine.IsOverOrEnding(in s) || (s.Enemies[fabricatorSlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+            return;
+
         int previous = s.Enemies[fabricatorSlot].AiRegs[0];
         Span<int> candidates = stackalloc int[2];
         int candCount = 0;
@@ -4107,6 +4113,15 @@ internal static class HotMonsters
         if (moveNodeId >= 0 && moveNodeId < 64)
             enemy.EverUsedMovesMask |= 1UL << moveNodeId;
 
+        if (HotCombatEngine.t_omitMonsterLogOverflow)
+        {
+            if (enemy.RecentMoveCount < HotLimits.MaxMonsterRecentMoves)
+                enemy.RecentMoves[enemy.RecentMoveCount++] = (byte)moveNodeId;
+            else
+                ShiftRecentMovesAppend(ref enemy, (byte)moveNodeId);
+            return;
+        }
+
         if (cold?.MonsterLogs is { Length: > 0 } existingLogs)
         {
             for (int i = 0; i < existingLogs.Length; i++)
@@ -4176,7 +4191,7 @@ internal static class HotMonsters
         HotColdSidecar? cold,
         out ushort[]? overflowLog)
     {
-        if (cold?.MonsterLogs is { Length: > 0 } logs)
+        if (!HotCombatEngine.t_omitMonsterLogOverflow && cold?.MonsterLogs is { Length: > 0 } logs)
         {
             for (int i = 0; i < logs.Length; i++)
             {
@@ -4331,7 +4346,7 @@ internal static class HotMonsters
             i++;
         }
 
-        if (cold?.MonsterLogs is { Length: > 0 } existingLogs)
+        if (!HotCombatEngine.t_omitMonsterLogOverflow && cold?.MonsterLogs is { Length: > 0 } existingLogs)
         {
             int removeIdx = -1;
             for (int k = 0; k < existingLogs.Length; k++)

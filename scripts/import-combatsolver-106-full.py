@@ -1,4 +1,4 @@
-"""Vendor the COMPLETE CombatSolver v1.0.6 source tree as a CoopBots assembly.
+"""Vendor CombatSolver v1.1.1 under the existing CoopBots.CombatSolver106 assembly identity.
 
 Migration stage 3. Stage 1/2 vendored only the HotKernel simulation core into
 CoopBots.Kernel/Vendor106 with namespace isolation, because the engine had to
@@ -14,7 +14,7 @@ Differences from a plain checkout:
   * A generated AssemblyInfo grants InternalsVisibleTo CoopBots.Kernel and
     PatchSmoke, because every upstream entry point is internal.
 
-Pinned to tag v1.0.6 / commit b3398d8. Deterministic output (sorted files, LF)
+Pinned to tag v1.1.1 / commit 4b70ef5. Deterministic output (sorted files, LF)
 with per-file SHA-256 in COMBATSOLVER106_SOURCES.json.
 
 Usage:
@@ -31,8 +31,8 @@ import sys
 from pathlib import Path
 
 UPSTREAM_REPO = "https://github.com/Torch1230/CombatSolver"
-UPSTREAM_TAG = "v1.0.6"
-UPSTREAM_COMMIT = "b3398d8ed09972c25cbc25669f41ec18b0af94df"
+UPSTREAM_TAG = "v1.1.1"
+UPSTREAM_COMMIT = "4b70ef5ff87470330bbbf91f0f97975ac019c5eb"
 UPSTREAM_LICENSE = "MIT"
 MANIFEST = "COMBATSOLVER106_SOURCES.json"
 FRIENDS = ("CoopBots.Kernel", "PatchSmoke")
@@ -145,16 +145,22 @@ def verify_checkout(source: Path) -> None:
             [git, "-C", str(source), "rev-parse", "HEAD"],
             check=True, capture_output=True, text=True,
         ).stdout.strip()
+        changes = subprocess.run(
+            [git, "-C", str(source), "status", "--porcelain", "--untracked-files=all", "--", "src", "LICENSE"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
     except (subprocess.CalledProcessError, OSError) as error:
         fail(f"cannot read git HEAD of {source}: {error}")
     if head != UPSTREAM_COMMIT:
         fail(f"source HEAD is {head}, expected {UPSTREAM_COMMIT} ({UPSTREAM_TAG})")
+    if changes:
+        fail("source checkout has local changes under src or LICENSE")
 
 
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=root / "work/combatsolver-sync-v1.0.6")
+    parser.add_argument("--source", type=Path, default=root / f"work/combatsolver-sync-{UPSTREAM_TAG}")
     parser.add_argument("--output", type=Path, default=root / "src/CoopBots.CombatSolver106/Sources")
     args = parser.parse_args()
 
@@ -166,7 +172,7 @@ def main() -> None:
         if output == root or root not in output.parents:
             fail(f"refusing to replace output outside the repository: {output}")
         if any(output.iterdir()) and not (output / MANIFEST).is_file():
-            fail(f"refusing to replace {output}: it is not a previous v1.0.6 full import")
+            fail(f"refusing to replace {output}: it is not a previous full import")
         shutil.rmtree(output)
     output.mkdir(parents=True)
 

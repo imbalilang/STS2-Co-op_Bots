@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Combat.History.Entries;
 namespace CoopBots.Kernel.Vendor;
 
 internal sealed record RootCombatHistorySnapshot(
+    MegaCrit.Sts2.Core.Combat.History.CombatHistoryEntry[] MelodyEntries,
     CardPlayStartedEntry[] CardPlaysStarted,
     CardPlayFinishedEntry[] CardPlaysFinished,
     DamageReceivedEntry[] DamageReceived,
@@ -20,6 +21,7 @@ internal sealed record RootCombatHistorySnapshot(
     {
         var history = CombatManager.Instance.History;
         return new RootCombatHistorySnapshot(
+            history.Entries.Where(entry => entry is CardPlayStartedEntry or MelodiesLostEntry).ToArray(),
             history.CardPlaysStarted.ToArray(),
             history.CardPlaysFinished.ToArray(),
             history.Entries.OfType<DamageReceivedEntry>().ToArray(),

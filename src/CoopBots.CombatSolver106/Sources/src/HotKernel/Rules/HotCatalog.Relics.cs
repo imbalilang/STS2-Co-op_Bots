@@ -106,7 +106,8 @@ internal static class HotRelicCatalog
         arr[(int)HotRelicId.DarkstonePeriapt] = new(HotRelicId.DarkstonePeriapt, "DARKSTONE_PERIAPT", HotHookMask.AfterCardEnteredCombat, false, false, false, false);
         arr[(int)HotRelicId.DataDisk] = new(HotRelicId.DataDisk, "DATA_DISK", HotHookMask.None, false, false, false, false);
         arr[(int)HotRelicId.DaughterOfTheWind] = new(HotRelicId.DaughterOfTheWind, "DAUGHTER_OF_THE_WIND", HotHookMask.AfterCardPlayed, false, false, false, false);
-        arr[(int)HotRelicId.DelicateFrond] = new(HotRelicId.DelicateFrond, "DELICATE_FROND", HotHookMask.BeforeSideTurnStart, false, false, false, false);
+        // BeforeCombatStart fills open potion slots before Turn 1 root; realized potions are baked into RootState.Potions.
+        arr[(int)HotRelicId.DelicateFrond] = new(HotRelicId.DelicateFrond, "DELICATE_FROND", HotHookMask.None, false, false, false, false);
         arr[(int)HotRelicId.DemonTongue] = new(HotRelicId.DemonTongue, "DEMON_TONGUE", HotHookMask.AfterDamageReceived | HotHookMask.BeforeSideTurnStart, false, true, true, false);
         arr[(int)HotRelicId.DiamondDiadem] = new(HotRelicId.DiamondDiadem, "DIAMOND_DIADEM", HotHookMask.AfterSideTurnStart, false, false, false, false);
         arr[(int)HotRelicId.DingyRug] = new(HotRelicId.DingyRug, "DINGY_RUG", HotHookMask.None, false, false, false, false);
@@ -167,7 +168,7 @@ internal static class HotRelicCatalog
         arr[(int)HotRelicId.HelicalDart] = new(HotRelicId.HelicalDart, "HELICAL_DART", HotHookMask.AfterCardPlayed, false, false, false, false);
         arr[(int)HotRelicId.HistoryCourse] = new(HotRelicId.HistoryCourse, "HISTORY_COURSE", HotHookMask.AfterSideTurnStart, false, false, false, false);
         arr[(int)HotRelicId.HornCleat] = new(HotRelicId.HornCleat, "HORN_CLEAT", HotHookMask.ShouldClearBlock, false, false, false, false);
-        arr[(int)HotRelicId.IceCream] = new(HotRelicId.IceCream, "ICE_CREAM", HotHookMask.BeforeSideTurnStart, false, false, false, false);
+        arr[(int)HotRelicId.IceCream] = new(HotRelicId.IceCream, "ICE_CREAM", HotHookMask.None, false, false, false, false);
         arr[(int)HotRelicId.InfusedCore] = new(HotRelicId.InfusedCore, "INFUSED_CORE", HotHookMask.AfterSideTurnStart | HotHookMask.AfterOrbChanneled, false, false, false, false);
         arr[(int)HotRelicId.IntimidatingHelmet] = new(HotRelicId.IntimidatingHelmet, "INTIMIDATING_HELMET", HotHookMask.BeforeCardPlayed, false, false, false, false);
         arr[(int)HotRelicId.IronClub] = new(HotRelicId.IronClub, "IRON_CLUB", HotHookMask.AfterCardPlayed, false, true, false, false);

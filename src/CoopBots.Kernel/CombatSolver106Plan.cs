@@ -18,13 +18,13 @@ internal readonly record struct CombatSolver106ResolvedAction(
     bool RequiresPhaseChoices);
 
 /// <summary>
-/// Resolves the next executable action of an upstream v1.0.6 plan against the
+/// Resolves the next executable action of an upstream v1.1.1 plan against the
 /// live seat. CoopBots re-plans after every action (teammates change the board),
 /// so the driver only ever needs the first action of the captured turn; later
 /// actions may reference cards generated during the plan and are intentionally
 /// re-solved instead of pre-resolved.
 ///
-/// Immediate menus keep their v1.0.6 tokens. A move which crosses a planned
+/// Immediate menus keep their v1.1.1 tokens. A move which crosses a planned
 /// phase menu needs the party solver's complete participant/round contract.
 /// </summary>
 internal static class CombatSolver106Plan

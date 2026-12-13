@@ -57,6 +57,8 @@ internal static partial class TurnStartPowerSupport
         IReadOnlyList<PowerModel> aggressionPowers = combat.EffectivePowers();
         for (int powerIndex = 0; powerIndex < aggressionPowers.Count; powerIndex++)
         {
+            if (aggressionPowers[powerIndex] is TaintedPower tainted && participants.Contains(tainted.Owner))
+                combat.SetPowerAmount(tainted, 0);
             if (aggressionPowers[powerIndex] is not AggressionPower aggression)
                 continue;
             if (aggression.Amount <= 0

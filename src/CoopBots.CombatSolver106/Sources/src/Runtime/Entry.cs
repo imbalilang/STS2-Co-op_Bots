@@ -68,6 +68,7 @@ public static class Entry
         ModTypeDiscoveryHub.RegisterModAssembly(ModId, Assembly.GetExecutingAssembly());
         RitsuLibFramework.SubscribeLifecycle<CombatStartingEvent>(evt => { RunStatistics.Battle(evt.CombatState); SolverController.BeginCombat(evt.CombatState); });
         RitsuLibFramework.SubscribeLifecycle<CombatEndedEvent>(_ => SolverController.Reset("combat_ended"));
+        CombatManager.Instance.CombatWon += SolverController.ConfirmWorldlineVictory;
         CombatManager.Instance.TurnStarted += OnTurnStarted;
 
         var patcher = RitsuLibFramework.CreatePatcher(ModId, "combat-solver", "战斗路线求解器");
@@ -80,13 +81,16 @@ public static class Entry
         patcher.RegisterPatch<CombatPileObservationPatch>();
         patcher.RegisterPatch<HandObservationPatch>();
         patcher.RegisterPatch<HandUpgradeObservationPatch>();
+        patcher.RegisterPatch<HookPlayerChoiceBegunObservationPatch>();
         patcher.RegisterPatch<CombatInstantModePatch>();
         patcher.RegisterPatch<CombatReplayRecordingPatch>();
+        patcher.RegisterPatch<CombatPreEndSnapshotPatch>();
         patcher.RegisterPatch<RunStatisticsNewRunPatch>();
         patcher.RegisterPatch<RunStatisticsLaunchPatch>();
         patcher.RegisterPatch<RunStatisticsEndPatch>();
         patcher.RegisterPatch<CombatShowcaseSaveIsolationPatch>();
         patcher.RegisterPatch<CombatShowcaseCleanupPatch>();
+        patcher.RegisterPatch<SolverTextInputPatch>();
         if (IsHeadlessAutomationEnabled)
         {
             patcher.RegisterPatch<UnattendedTestIsolationPatch>();

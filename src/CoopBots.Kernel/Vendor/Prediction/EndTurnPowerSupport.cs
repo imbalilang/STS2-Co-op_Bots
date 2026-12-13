@@ -71,9 +71,6 @@ internal static partial class EndTurnPowerSupport
                 case HighVoltagePower when ownerParticipates:
                     combat.Apply<StrengthPower>(owner, power.Amount, owner);
                     break;
-                case TaintedPower when side == CombatSide.Enemy:
-                    combat.SetAmount<TaintedPower>(owner, 0);
-                    break;
                 case TerritorialPower when ownerParticipates:
                     combat.Apply<StrengthPower>(owner, power.Amount, owner);
                     break;

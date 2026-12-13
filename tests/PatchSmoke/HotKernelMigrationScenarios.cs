@@ -13,7 +13,7 @@ using MegaCrit.Sts2.Core.Unlocks;
 
 /// <summary>
 /// Migration stage 2 (route B) probe: capture each seat of a real multiplayer
-/// CombatState into the v1.0.6 HotKernel state and drive one action. This is
+/// CombatState into the v1.1.1 HotKernel state and drive one action. This is
 /// evidence that the single-player hot state can be fed per-seat, not a claim
 /// that CoopBots' team semantics are represented.
 /// </summary>
@@ -99,6 +99,6 @@ internal static class HotKernelMigrationScenarios
         Check(after < before, "the captured attack must reduce enemy HP");
 
         Console.WriteLine(
-            $"PASS: v1.0.6 HotKernel captures both seats (local 70, remote 55), enumerates {count} local actions and executes Strike for {before - after} damage.");
+            $"PASS: v1.1.1 HotKernel captures both seats (local 70, remote 55), enumerates {count} local actions and executes Strike for {before - after} damage.");
     }
 }

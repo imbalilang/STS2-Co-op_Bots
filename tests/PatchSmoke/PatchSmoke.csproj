@@ -17,6 +17,7 @@
     <Reference Include="CoopBots" HintPath="$(CoopBotsDll)" Private="true" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="../../src/CoopBots/mod_manifest.json" Link="mod_manifest.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures/construction-performance.json" Link="construction-performance.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures/knowledge-demon-20261003.json" Link="knowledge-demon-20261003.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- CoopBots' public API (CombatMove) exposes kernel types, so the kernel

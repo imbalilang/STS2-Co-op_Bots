@@ -4,7 +4,7 @@ using MegaCrit.Sts2.Core.Models;
 namespace CoopBots.Kernel;
 
 /// <summary>
-/// Faithful port of upstream v1.0.6 NativeChoiceRuntime.SelectPlannedCard for
+/// Faithful port of upstream v1.1.1 NativeChoiceRuntime.SelectPlannedCard for
 /// live card menus: a plan token names the card id/upgrade/occurrence and,
 /// when present, the full choice-state key, and the matcher maps it onto the
 /// menu the game actually presents. The same tokens travel through the host's

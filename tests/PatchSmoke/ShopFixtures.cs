@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Runs;
@@ -35,7 +36,9 @@ internal static class ShopFixtures
     {
         if (Synchronizers.TryGetValue(run, out var synchronizer)) return synchronizer;
         var net = new NetReplayGameService(1);
-        synchronizer = new MerchantSynchronizer(net, run, new RunLocationTargetedMessageBuffer(net));
+        var buffer = new RunLocationTargetedMessageBuffer(net);
+        var actions = new ActionQueueSynchronizer(run, new ActionQueueSet(run.Players), buffer, net);
+        synchronizer = new MerchantSynchronizer(net, run, buffer, new MapSelectionSynchronizer(net, actions, run), null);
         Synchronizers.Add(run, synchronizer);
         return synchronizer;
     }

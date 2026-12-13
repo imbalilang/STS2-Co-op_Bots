@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Logging;
 using MegaCrit.Sts2.Core.Modding;
@@ -16,17 +16,15 @@ public static class ModEntry
     /// </summary>
     public static readonly string Version = ResolveVersion();
 
-    internal const string FallbackVersion = "0.41.1";
+    internal const string FallbackVersion = "0.41.2";
 
     private static string ResolveVersion()
     {
         try
         {
-            var directory = System.IO.Path.GetDirectoryName(typeof(ModEntry).Assembly.Location);
-            var path = System.IO.Path.Combine(directory ?? AppContext.BaseDirectory, "mod_manifest.json");
-            if (System.IO.File.Exists(path))
+            if (ModStorage.For("CoopBots").ReadModFolderText("mod_manifest.json") is { } manifest)
             {
-                using var document = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(path));
+                using var document = System.Text.Json.JsonDocument.Parse(manifest);
                 if (document.RootElement.TryGetProperty("version", out var value)
                     && value.GetString() is { Length: > 0 } version)
                     return version;
@@ -43,7 +41,6 @@ public static class ModEntry
     {
         try
         {
-            KernelAssemblyLoader.Load();
             RegisterKernelHooks();
             LobbyBotService.ValidateRuntimeSchema();
             var harmony = new Harmony("cn.xiwa.sts2.coopbots");
@@ -66,18 +63,10 @@ public static class ModEntry
     }
 
     /// <summary>
-    /// The only place in this assembly that NAMES a CoopBots.Kernel type.
+    /// Bind the gameplay hooks after the game has loaded both manifest dependencies.
     /// </summary>
     /// <remarks>
-    /// Must not be inlined — and for the same reason the call has to sit AFTER
-    /// KernelAssemblyLoader.Load() rather than being written inline there.
-    ///
-    /// The kernel is not on the compile-time resolution path: it is loaded from this
-    /// mod's own folder by reflection at the top of Initialize. The JIT resolves every
-    /// type named in a method body when it compiles THAT method, so putting the
-    /// reference directly in Initialize made the method demand CoopBots.Kernel before its
-    /// own first statement ran. The game then failed to start with
-    /// "Could not load file or assembly 'CoopBots.Kernel'" from the mod initializer.
+    /// Keep the host initializer independently JIT-able for loader diagnostics.
     ///
     /// Registering the rule here also keeps the dependency one-way: the gold multiplier
     /// lives in BotRegistry (CoopBots), which the kernel must not reference, so the kernel

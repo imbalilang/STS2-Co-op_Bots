@@ -23,7 +23,7 @@ internal static class GeniusCombatStrategy
     private static readonly HashSet<string> RepeatIsHitCountCards = new(StringComparer.Ordinal)
     {
         "CelestialMight", "Conflagration", "Exterminate", "FightMe", "GunkUp", "Peck", "Ricochet",
-        "SevenStars", "SovereignBlade", "SwordBoomerang",
+        "SevenStars", "SovereignBlade", "SwordBoomerang", "TwinShot", "WahKi",
     };
 
     private static readonly HashSet<string> EnergyXHitCards = new(StringComparer.Ordinal)
@@ -36,7 +36,7 @@ internal static class GeniusCombatStrategy
         "Acrobatics", "Adrenaline", "Backflip", "BattleTrance", "CompileDriver", "Coolheaded",
         "Finesse", "FlashOfSteel", "Ftl", "Glimmer", "MasterOfStrategy", "Offering", "Overclock",
         "Parse", "PommelStrike", "Reboot", "Scrawl", "ShrugItOff", "Skim", "SweepingBeam",
-        "Constellation", "HuddleUp",
+        "Constellation", "HuddleUp", "SteadyCadence",
         // ADDED 2026-09-27 (strength-review P0-2b). This set is hand-maintained, and a static
         // scan of the card models found 29 classes with a `CardPileCmd.Draw` call that were
         // missing from it — so a real draw was priced as "no function" in every deck-building
@@ -523,8 +523,10 @@ internal static class GeniusCombatStrategy
             .Sum(Preview);
 
         var calculatedDamage = vars.FirstOrDefault(variable => variable.GetType().Name == "CalculatedDamageVar");
+        // Timber's second damage variable only hits surviving enemies after a kill.
         var damage = calculatedDamage is null
-            ? vars.Where(variable => variable.GetType().Name is "DamageVar" or "OstyDamageVar").Sum(Preview)
+            ? vars.Where(variable => variable.Name != "OnKillDamage"
+                && variable.GetType().Name is "DamageVar" or "OstyDamageVar").Sum(Preview)
             : Preview(calculatedDamage);
 
         var hitCount = 1.0;
@@ -569,7 +571,12 @@ internal static class GeniusCombatStrategy
 
         // How many cards a plain OnPlay draw actually moves. A `CardsVar` when the card carries
         // one; the fixed single-draw set covers the two cards that draw 1 with no var to read.
-        var drawFromVar = vars.Where(variable => variable.GetType().Name == "CardsVar").Sum(Preview);
+        var drawFromVar = id == "SteadyCadence" ? Named("CalculatedCards")
+            : vars.Where(variable => variable.GetType().Name == "CardsVar").Sum(Preview);
+        var block = vars.Where(variable => variable.GetType().Name is "BlockVar" or "CalculatedBlockVar").Sum(Preview);
+        // PreviewValue already includes Dexterity on one gain. Use the game's
+        // current count, with one guaranteed gain outside combat.
+        if (id == "HarmonicShield") block *= Math.Max(1, Named("CalculatedBlockGains"));
         var drawAmount = drawFromVar > 0 ? drawFromVar
             : FixedSingleDrawCards.Contains(id) ? 1.0 : 0.0;
 
@@ -577,9 +584,9 @@ internal static class GeniusCombatStrategy
             DamagePerEnemy: perEnemy,
             TotalDamage: perEnemy * aoeMultiplier,
             Hits: (int)hitCount,
-            Block: vars.Where(variable => variable.GetType().Name is "BlockVar" or "CalculatedBlockVar").Sum(Preview),
+            Block: block,
             Draw: card.Type != CardType.Power && StrongDrawFirstCards.Contains(id)
-                && (!CombatResourceProjection.ModelsDraw(card) || !card.IsMutable || card.Owner is null
+                && ((id != "SteadyCadence" && !CombatResourceProjection.ModelsDraw(card)) || !card.IsMutable || card.Owner is null
                     || !card.Owner.Creature.Powers.Any(power => power.GetType().Name == "NoDrawPower"))
                 ? drawAmount : 0.0,
             ImmediateEnergy: immediateEnergy,

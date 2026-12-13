@@ -8,7 +8,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 namespace CoopBots.Kernel;
 
 /// <summary>
-/// Migration bridge to the vendored CombatSolver v1.0.6 library.
+/// Migration bridge to the vendored CombatSolver v1.1.1 library.
 ///
 /// Capture roots and settings on the main thread. Only detached search inputs
 /// cross to the worker. Results are resolved against the live seat on adoption.

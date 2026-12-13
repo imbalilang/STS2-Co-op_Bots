@@ -7,21 +7,8 @@ using MegaCrit.Sts2.Core.Combat;
 namespace CoopBots.Kernel;
 
 /// <summary>
-/// CombatSolver 0.41.0, reached through the assembly that ships beside this kernel.
-///
-/// WHY A SECOND ENGINE. 0.41 replaced <c>SimulatedCombatState</c> with
-/// <c>CombatPredictionState</c> and changed the simulator's constructor with it. Every
-/// type in this kernel — <c>KernelSession</c>, <c>KernelTeamSearch</c> — is written
-/// against the old shape. Shipping 0.41 as its own assembly costs nothing instead: its
-/// root namespace is <c>CombatSolver</c>, so its type identities never collide with the
-/// vendored engine's <c>CoopBots.Kernel.Vendor</c>, and only game types
-/// (<see cref="CombatState"/> and friends, single identity out of sts2.dll) cross.
-///
-/// The kernel has since re-vendored 0.41.0 wholesale (see VENDOR_DEVIATIONS.md D1), so
-/// both assemblies now carry the same version. This probe is kept anyway because it
-/// reaches the engine through the assembly's OWN root namespace rather than through our
-/// adapter layer — which is what keeps "0.41 runs end to end" separable from "our port of
-/// it compiles".
+/// Optional comparison probe for a standalone CombatSolver assembly loaded by the
+/// game. CoopBots itself uses its manifest dependencies for production decisions.
 ///
 /// EVERYTHING IS BY NAME ON PURPOSE. The engine's types are internal, and the policy
 /// record's shape has already drifted once (0.41 merged the short and deep profiles into
@@ -36,8 +23,7 @@ public static class CombatSolver41
     private static bool _failed;
     private static Assembly? _assembly;
 
-    /// <summary>The engine assembly, located among what is already loaded and otherwise
-    /// loaded from beside this kernel.</summary>
+    /// <summary>Leave dependency loading to the game's manifest loader.</summary>
     private static Assembly? Engine()
     {
         if (_assembly is not null || _failed) return _assembly;
@@ -45,13 +31,6 @@ public static class CombatSolver41
         {
             _assembly = AppDomain.CurrentDomain.GetAssemblies()
                 .FirstOrDefault(candidate => candidate.GetName().Name == EngineAssembly);
-            if (_assembly is null)
-            {
-                var beside = System.IO.Path.Combine(
-                    System.IO.Path.GetDirectoryName(typeof(CombatSolver41).Assembly.Location) ?? ".",
-                    EngineAssembly + ".dll");
-                if (System.IO.File.Exists(beside)) _assembly = Assembly.LoadFrom(beside);
-            }
             if (_assembly is null) _failed = true;
         }
         catch (Exception)

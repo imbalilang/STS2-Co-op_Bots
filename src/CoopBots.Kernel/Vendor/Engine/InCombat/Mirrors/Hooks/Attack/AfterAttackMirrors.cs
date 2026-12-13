@@ -137,13 +137,7 @@ internal static class AfterAttackMirrors
 
         foreach (var hitResults in context.Command.Results)
         {
-            var petOwners = hitResults
-                .Where(result => result.Receiver.IsPet)
-                .Select(result => result.Receiver.PetOwner?.Creature)
-                .OfType<Creature>()
-                .ToHashSet();
-
-            if (hitResults.Any(result => result.UnblockedDamage > 0 && !petOwners.Contains(result.Receiver)))
+            if (hitResults.Any(result => result.UnblockedDamage > 0 && !result.Receiver.IsPet))
             {
                 triggeredHits++;
             }

@@ -22,7 +22,7 @@ internal readonly struct PotionHpThresholds : IEquatable<PotionHpThresholds>
     public const int DefaultHigh = 18;
     public const int MinValue = 0;
     public const int MaxValue = 100;
-    public const decimal AmbergrisMaxHpFraction = 0.40m;
+    public const decimal AmbergrisMaxHpFraction = 0.60m;
 
     private readonly KeyValuePair<string, int>[]? _overrides;
 
@@ -36,6 +36,8 @@ internal readonly struct PotionHpThresholds : IEquatable<PotionHpThresholds>
 
     public IReadOnlyList<KeyValuePair<string, int>> Overrides
         => (IReadOnlyList<KeyValuePair<string, int>>?)_overrides ?? Array.Empty<KeyValuePair<string, int>>();
+
+    internal ReadOnlySpan<KeyValuePair<string, int>> Entries => _overrides;
 
     public bool TryGetOverride(string? potionId, out int thresholdHp)
     {
@@ -140,12 +142,7 @@ internal readonly struct PotionHpThresholds : IEquatable<PotionHpThresholds>
     }
 
     public static int DefaultAmbergrisCost(int maximumHp)
-    {
-        int fracCost = maximumHp > 0
-            ? (int)Math.Ceiling(maximumHp * AmbergrisMaxHpFraction)
-            : 0;
-        return Math.Max(DefaultHigh, fracCost);
-    }
+        => Math.Max(30, (int)Math.Ceiling(Math.Max(0, maximumHp) * AmbergrisMaxHpFraction) + 10);
 
     private int IndexOf(string potionId)
     {

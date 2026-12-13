@@ -175,7 +175,7 @@ internal sealed partial class CombatPredictionSimulator
 
         if (attackCommand.IsSingleTargeted)
         {
-            return [attackCommand._singleTarget!];
+            return [attackCommand.SingleTarget!];
         }
 
         if (attackCommand.IsMultiTargeted)

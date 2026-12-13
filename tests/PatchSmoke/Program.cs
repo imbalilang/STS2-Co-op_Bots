@@ -11,6 +11,11 @@ var harmony = new Harmony("cn.xiwa.sts2.coopbots.smoke");
 LobbyBotService.ValidateRuntimeSchema();
 harmony.PatchAll(typeof(ModEntry).Assembly);
 
+if (args.Contains("--manifest-only"))
+{
+    ModManifestScenarios.Run(); return;
+}
+
 if (args.Contains("--community-package-only"))
 {
     CommunityPackageScenarios.Run(args.FirstOrDefault(a => a.StartsWith("--community-package-case="))?.Split('=', 2)[1]);
@@ -93,6 +98,10 @@ if (args.Contains("--mixed-room-handshake-only"))
 if (args.Contains("--mixed-room-sync-only"))
 {
     MixedRoomSyncScenarios.Run(); return;
+}
+if (args.Contains("--multi-human-only"))
+{
+    TestEnvironment.Ensure(); MultiHumanScenarios.Run(); return;
 }
 if (args.Contains("--mixed-combat-aux-only"))
 {
@@ -785,28 +794,7 @@ CooperativeScenarios.Run();
 // the bake scripts, and a stale generated table fails the guards below on
 // purpose so the table gets regenerated.
 CodexCrossCheckScenarios.Run();
-// The version reported in the log must come from the shipped manifest. Where the
-// manifest is not next to the assembly (this harness) the compiled fallback is
-// used, so asserting the fallback catches a manifest bump that forgot the code.
-try
-{
-    var directory = new DirectoryInfo(AppContext.BaseDirectory);
-    for (var depth = 0; depth < 8 && directory is not null; depth++, directory = directory.Parent)
-    {
-        var candidate = Path.Combine(directory.FullName, "src", "CoopBots", "mod_manifest.json");
-        if (!File.Exists(candidate)) continue;
-        using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(candidate));
-        var manifestVersion = manifest.RootElement.GetProperty("version").GetString();
-        if (ModEntry.Version != manifestVersion)
-            throw new InvalidOperationException($"CoopBots version mismatch: code reports {ModEntry.Version}, manifest says {manifestVersion}.");
-        break;
-    }
-}
-catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-{
-    // An unreadable manifest is not a reason to fail the suite.
-}
-
+ModManifestScenarios.Run();
 CommunityPackageScenarios.Run();
 UnifiedDeckStrengthScenarios.Run();
 EnergyCommitmentScenarios.Run();
@@ -910,7 +898,7 @@ ActOneFeedbackScenarios.Run();
 DecisionQualityScenarios.Run();
 GeneratedPotionScenarios.Run();
 PartySetupPendingNativeScenarios.Run();
-// v1.0.6 migration path is part of the permanent gate: per-seat capture into
+// v1.1.1 migration path is part of the permanent gate: per-seat capture into
 // HotKernel, end-to-end upstream search, plan resolution, choice token matching,
 // async solve and the per-seat driver.
 HotKernelMigrationScenarios.Run();

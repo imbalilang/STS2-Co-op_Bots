@@ -5,6 +5,7 @@ using CoopBots;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Events;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
@@ -44,10 +45,40 @@ internal static class MixedRoomSyncScenarios
     internal static void Run()
     {
         TestEnvironment.Ensure();
+        MerchantExit();
         TreasureRoomEntry();
         TreasurePeers();
         ReconnectAndCleanup();
         LocalHumanEvent();
+    }
+
+    // RED without MerchantExitBotPatch: Mixed room sync: merchant must release virtual seats after real peers leave
+    // RED using AutoPilot.Drives: Mixed room sync: merchant must wait for an autopiloted human peer
+    private static void MerchantExit()
+    {
+        var host = Player.CreateForNewRun<Deprived>(UnlockState.all, 1);
+        var bot = Player.CreateForNewRun<Deprived>(UnlockState.all, BotRegistry.CreateId(BotDifficulty.Pro, 96, 0));
+        var peer = Player.CreateForNewRun<Deprived>(UnlockState.all, 2);
+        var run = RunState.CreateForTest([host, bot, peer], seed: "MIXED-MERCHANT-EXIT");
+        var net = DispatchProxy.Create<INetHostGameService, ReconnectNetProxy>();
+        var buffer = new RunLocationTargetedMessageBuffer(net);
+        var actions = new ActionQueueSynchronizer(run, new ActionQueueSet(run.Players), buffer, net);
+        var map = new MapSelectionSynchronizer(net, actions, run);
+        using var merchant = new MerchantSynchronizer(net, run, buffer, map, null);
+        var wasAutopiloted = AutoPilot.IsAutopiloted(peer.NetId);
+        AutoPilot.Set(peer.NetId, true);
+        try
+        {
+            merchant.OnMerchantEntered([]);
+            var departure = merchant.WaitForAllPlayersLeaving();
+            merchant.BeforeLocalMerchantExited();
+            Check(!departure.IsCompleted, "merchant must wait for an autopiloted human peer");
+            AccessTools.Method(typeof(MerchantSynchronizer), "HandleExitingMerchantRoomMessage")
+                .Invoke(merchant, [new ExitingMerchantRoomMessage(), peer.NetId]);
+            Check(departure.IsCompletedSuccessfully, "merchant must release virtual seats after real peers leave");
+            Console.WriteLine("PASS: merchant exit waits for real peers and releases virtual seats.");
+        }
+        finally { AutoPilot.Set(peer.NetId, wasAutopiloted); }
     }
 
     private static BotTreasureRewardMessage Packet(BotTreasureRewardMessage source)
@@ -332,7 +363,6 @@ internal static class MixedRoomSyncScenarios
         var canonical = ModelDb.Event<Reflections>();
         Check(!canonical.IsShared, "native event fixture must be non-shared");
         AccessTools.Field(typeof(EventSynchronizer), "_canonicalEvent").SetValue(synchronizer, canonical);
-        var events = (List<EventModel>)AccessTools.Field(typeof(EventSynchronizer), "_events").GetValue(synchronizer)!;
         for (var seat = 0; seat < effects.Length; seat++)
         {
             var captured = seat;
@@ -341,7 +371,7 @@ internal static class MixedRoomSyncScenarios
                 new LocString("events", "test.title"), new LocString("events", "test.description"),
                 "REFLECTIONS.pages.TEST.options.CONTINUE", Array.Empty<IHoverTip>());
             AccessTools.Field(typeof(EventModel), "_currentOptions").SetValue(model, new List<EventOption> { option });
-            events.Add(model);
+            synchronizer.AddEvent(model);
         }
     }
 }

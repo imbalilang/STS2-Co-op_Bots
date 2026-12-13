@@ -1053,6 +1053,7 @@ internal static partial class MonsterMoveEffects
         Creature source,
         bool defensive)
     {
+        if (simulator.State.GetCreature(source).IsDead) return;
         int previous = combat.GetFabricatorLastSpawn(source);
         int[] options = defensive ? [1, 2] : [3, 4];
         int[] candidates = options.Where(value => value != previous).ToArray();

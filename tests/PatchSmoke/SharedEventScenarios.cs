@@ -28,7 +28,6 @@ internal static class SharedEventScenarios
         using var sync = new EventSynchronizer(new RunLocationTargetedMessageBuffer(net), net, run, run, 1, 42);
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         typeof(EventSynchronizer).GetField("_canonicalEvent", flags)!.SetValue(sync, ModelDb.Event<BattlewornDummy>());
-        var events = (List<EventModel>)typeof(EventSynchronizer).GetField("_events", flags)!.GetValue(sync)!;
         var votes = (List<uint?>)typeof(EventSynchronizer).GetField("_playerVotes", flags)!.GetValue(sync)!;
         var bodies = new int[4, 3];
         var animation = new TaskCompletionSource();
@@ -43,7 +42,7 @@ internal static class SharedEventScenarios
             // The local UI awaits its confirmation animation; other seats have no UI.
             if (seat == 0) options[0].BeforeChosen += _ => animation.Task;
             typeof(EventModel).GetField("_currentOptions", flags)!.SetValue(model, options);
-            events.Add(model); votes.Add(null);
+            sync.AddEvent(model); votes.Add(null);
         }
         AutoPilot.Set(1, true);
         BotEventDriver.Reset();
@@ -60,7 +59,7 @@ internal static class SharedEventScenarios
                 "Every seat must execute the same chosen dummy setting (tier two) exactly once.");
 
             var nextPageAnswers = 0;
-            foreach (var model in events)
+            foreach (var model in sync.Events)
             {
                 var next = new EventOption(model, () => { nextPageAnswers++; return Task.CompletedTask; },
                     new LocString("events", "test.title"), new LocString("events", "test.description"),

@@ -57,7 +57,7 @@ public static class BotEventDriver
 
     internal static void TickEvents(EventSynchronizer synchronizer, RunState state)
     {
-        if (synchronizer.Events.Count == 0)
+        if (synchronizer.Events.Count() < state.Players.Count)
             return;
 
         bool isShared;

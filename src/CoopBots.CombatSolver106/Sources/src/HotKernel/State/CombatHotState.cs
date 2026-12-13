@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace CombatSolver.HotKernel;
@@ -116,6 +117,55 @@ internal struct CombatHotState
     public readonly int ExhaustStart => HandCount + DrawCount + DiscardCount;
     public readonly int PlayStart => HandCount + DrawCount + DiscardCount + ExhaustCount;
 
+    /// <summary>
+    /// Copies only the active live slices of <paramref name="src"/> into <paramref name="dst"/>
+    /// (FixedCore + active Enemies/Powers/RelicStates/Cards), matching <see cref="HotStatePacker.Unpack"/>
+    /// and avoiding copying ~12-15 KiB of dead trailing card/power/enemy slots on every branch/step.
+    /// Kept non-inlined to avoid bloating hot search/rollout callers.
+    /// </summary>
+    public static unsafe void CopyLiveFrom(in CombatHotState src, ref CombatHotState dst)
+    {
+        ref byte srcRef = ref Unsafe.As<CombatHotState, byte>(ref Unsafe.AsRef(in src));
+        ref byte dstRef = ref Unsafe.As<CombatHotState, byte>(ref dst);
+        Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, FixedCoreSize);
+
+        int enemyBytes = Math.Min((int)src.EnemyCount, HotLimits.MaxEnemies) * sizeof(HotEnemy);
+        if (enemyBytes > 0)
+        {
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<HotEnemy16, byte>(ref dst.Enemies),
+                ref Unsafe.As<HotEnemy16, byte>(ref Unsafe.AsRef(in src.Enemies)),
+                (uint)enemyBytes);
+        }
+
+        int powerBytes = Math.Min((int)src.PowerCount, HotLimits.MaxPowers) * sizeof(HotPower);
+        if (powerBytes > 0)
+        {
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<HotPower96, byte>(ref dst.Powers),
+                ref Unsafe.As<HotPower96, byte>(ref Unsafe.AsRef(in src.Powers)),
+                (uint)powerBytes);
+        }
+
+        int relicBytes = Math.Min((int)src.RelicStateCount, HotLimits.MaxRelicStates) * sizeof(HotRelicState);
+        if (relicBytes > 0)
+        {
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<HotRelicState64, byte>(ref dst.RelicStates),
+                ref Unsafe.As<HotRelicState64, byte>(ref Unsafe.AsRef(in src.RelicStates)),
+                (uint)relicBytes);
+        }
+
+        int cardBytes = Math.Min(src.TotalCardCount, HotLimits.MaxCards) * sizeof(HotCard);
+        if (cardBytes > 0)
+        {
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<HotCard256, byte>(ref dst.Cards),
+                ref Unsafe.As<HotCard256, byte>(ref Unsafe.AsRef(in src.Cards)),
+                (uint)cardBytes);
+        }
+    }
+
     public static unsafe void ValidateLayout()
     {
         AssertEq(sizeof(HotRngState), 40, nameof(HotRngState));
@@ -130,13 +180,20 @@ internal struct CombatHotState
         AssertEq(sizeof(HotFoolState), 80, nameof(HotFoolState));
 
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(ActiveHookMask)), 0, "Offset.ActiveHookMask");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(NextCreatureId)), 8, "Offset.NextCreatureId");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(RoundNumber)), 12, "Offset.RoundNumber");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Player)), 80, "Offset.Player");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(CombatFlags)), 140, "Offset.CombatFlags");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(HistoryFinishedPlays)), 144, "Offset.HistoryFinishedPlays");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(HandCount)), 168, "Offset.HandCount");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(NextCardUid)), 178, "Offset.NextCardUid");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(HistoryCourseUid)), 180, "Offset.HistoryCourseUid");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(CombatGeneratedPotionMask)), 182, "Offset.CombatGeneratedPotionMask");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Growth)), 184, "Offset.Growth");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(CurrentSide)), 208, "Offset.CurrentSide");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(EnemyCount)), 213, "Offset.EnemyCount");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(PowerCount)), 215, "Offset.PowerCount");
+        AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(RelicStateCount)), 216, "Offset.RelicStateCount");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Counters)), 224, "Offset.Counters");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Rng)), 480, "Offset.Rng");
         AssertEq((int)Marshal.OffsetOf<CombatHotState>(nameof(Potions)), 880, "Offset.Potions");

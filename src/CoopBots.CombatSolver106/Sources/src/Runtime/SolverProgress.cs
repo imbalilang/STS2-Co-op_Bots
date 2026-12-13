@@ -1,5 +1,19 @@
 namespace CombatSolver;
 
+internal enum SearchPhaseKind
+{
+    None = 0,
+    BaselineNoPotion = 1,
+    BaselineRoute = 2,
+    EvaluatingPotions = 3,
+    OptimizingPotions = 4,
+    SeekingSurvival = 5,
+    DeepeningStrategy = 6,
+    ExploringAltOpenings = 7,
+    RefiningEndgame = 8,
+    WideDeepening = 9,
+}
+
 internal enum SearchTakeoverKind
 {
     ApplyCurrentTurn,
@@ -39,6 +53,7 @@ internal sealed class SearchInteractionState
     public SolverRouteAdoptionSeed? RenderedRouteAdoptionSeed { get; set; }
     public SolverResult? StoppedResult { get; private set; }
     public LiveCombatStamp? StoppedStamp { get; private set; }
+    public long? StoppedRootInputSequence { get; private set; }
 
     public SearchTakeoverRequest? CurrentTakeoverRequest
         => Volatile.Read(ref _takeoverRequest);
@@ -79,6 +94,7 @@ internal sealed class SearchInteractionState
         RenderedRouteAdoptionSeed = null;
         StoppedResult = null;
         StoppedStamp = null;
+        StoppedRootInputSequence = null;
         ProgressDisplay.Restart(Environment.TickCount64);
     }
 
@@ -118,10 +134,14 @@ internal sealed class SearchInteractionState
         }
     }
 
-    public void PreserveStoppedResult(SolverResult result, LiveCombatStamp stamp)
+    public void PreserveStoppedResult(
+        SolverResult result,
+        LiveCombatStamp stamp,
+        long? rootInputSequence = null)
     {
         StoppedResult = result;
         StoppedStamp = stamp;
+        StoppedRootInputSequence = rootInputSequence;
     }
 
     public SolverResult? TakeStoppedResult(LiveCombatStamp currentStamp)
@@ -129,6 +149,7 @@ internal sealed class SearchInteractionState
         SolverResult? result = StoppedStamp == currentStamp ? StoppedResult : null;
         StoppedResult = null;
         StoppedStamp = null;
+        StoppedRootInputSequence = null;
         return result;
     }
 
@@ -164,6 +185,11 @@ internal sealed record SolverInterimResult(
     public int DeathSaveUseCount { get; init; }
     public int GrowthHpCredit { get; init; }
     public int GrowthRewardCount { get; init; }
+    public int OptionalPaidPotionCount { get; init; }
+    public int PlayerHp { get; init; }
+    public int EndPlayerMaxHp { get; init; }
+    public int RouteTurn { get; init; }
+    public bool OnlyDeathRoutesFound { get; init; }
 }
 
 internal sealed record SolverFrontierTurn(
@@ -256,10 +282,37 @@ internal sealed record SolverSpeculativeRoutePreview(
     bool HasRisk,
     IReadOnlyList<SolverFrontierTurn> Turns)
 {
+    public bool Won { get; init; }
+    public bool Survives { get; init; } = true;
+    public int? CombatEndedTurn { get; init; }
+    public int BattleHpLostSoFar { get; init; }
+    public int BattlePotionsUsedSoFar { get; init; }
+    public string[] BattlePotionIdsUsedSoFar { get; init; } = [];
+    public string[] PlannedPotionIds { get; init; } = [];
+    public int RouteHpRecovered { get; init; }
+    public int RoutePostCombatRelicHeal { get; init; }
+    public int OutstandingStolenResource { get; init; }
+    public int? UnrecoveredGold { get; init; }
+    public int? UnrecoveredCards { get; init; }
+    public bool ForfeitsEncounterGold { get; init; }
+    public PotionRewardOutlook PotionRewardOutlook { get; init; }
+    public RelicCounterEvaluation RelicCounters { get; init; }
+    public GrowthValues GrowthRewards { get; init; }
+    public bool AllEnemiesDead { get; init; }
+
     public static SolverSpeculativeRoutePreview FromResult(
         SolverResult result,
         int candidateVersion = 0)
-        => new(
+    {
+        bool won = result.CombatEndedTurn.HasValue
+            && result.Snapshot.AllEnemiesDead
+            && !result.Snapshot.PlayerDead;
+        bool survives = !result.Snapshot.PlayerDead;
+        int routeHpRecovered = result.BattleHpRecoveredOrGainedSoFar
+            + result.HpRecoveredByTurn
+                .Where(item => item.Key >= result.StartTurnNumber)
+                .Sum(item => item.Value);
+        return new(
             candidateVersion,
             result.StartTurnNumber,
             result.ProjectedBattlePotionCount,
@@ -267,7 +320,27 @@ internal sealed record SolverSpeculativeRoutePreview(
             result.CombatEndedTurn.HasValue,
             result.OnlyDeathRoutesFound,
             result.Snapshot.HasRisk,
-            SolverFrontierTurn.FromResult(result));
+            SolverFrontierTurn.FromResult(result))
+        {
+            Won = won,
+            Survives = survives,
+            CombatEndedTurn = result.CombatEndedTurn,
+            BattleHpLostSoFar = result.BattleHpLostSoFar,
+            BattlePotionsUsedSoFar = result.BattlePotionsUsedSoFar,
+            BattlePotionIdsUsedSoFar = result.BattlePotionIdsUsedSoFar,
+            PlannedPotionIds = result.PlannedPotionIds,
+            RouteHpRecovered = routeHpRecovered,
+            RoutePostCombatRelicHeal = result.PostCombatRelicHeal,
+            OutstandingStolenResource = result.OutstandingStolenResource,
+            UnrecoveredGold = result.Snapshot.UnrecoveredGold,
+            UnrecoveredCards = result.Snapshot.UnrecoveredCards,
+            ForfeitsEncounterGold = result.ForfeitsEncounterGold,
+            PotionRewardOutlook = result.PotionRewardOutlook,
+            RelicCounters = result.Snapshot.RelicCounters,
+            GrowthRewards = result.Snapshot.GrowthRewards,
+            AllEnemiesDead = result.Snapshot.AllEnemiesDead,
+        };
+    }
 }
 
 internal sealed record SolverProgress(
@@ -286,4 +359,16 @@ internal sealed record SolverProgress(
     SolverCurrentTurnPreview? CurrentTurnPreview = null,
     SolverSpeculativeRoutePreview? SpeculativeRoutePreview = null,
     SolverRouteAdoptionSeed? RouteAdoptionSeed = null,
-    int RequestBudgetMilliseconds = 0);
+    int RequestBudgetMilliseconds = 0,
+    SearchPhaseKind PhaseKind = SearchPhaseKind.None,
+    int PhaseFocusTurn = 0)
+{
+    public int PassIndex { get; init; }
+    public long BaseBudgetMilliseconds { get; init; }
+    public long MaxExtendedBudgetMilliseconds { get; init; }
+    public long EffectiveBudgetMilliseconds { get; init; }
+    public bool IsExtended { get; init; }
+    public int EffectiveDop { get; init; }
+    public long TranspositionPrunes { get; init; }
+    public int ActiveTranspositionEntries { get; init; }
+}

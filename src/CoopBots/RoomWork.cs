@@ -54,7 +54,7 @@ internal static class RoomWork
         // list without an initialization guard. Departure must wait through
         // both gaps instead of reading a missing seat or the preceding event.
         var events = room is EventRoom eventRoom &&
-            (manager.EventSynchronizer.Events.Count < state.Players.Count
+            (manager.EventSynchronizer.Events.Count() < state.Players.Count
              || manager.EventSynchronizer.Events.Any(e => e.Id != eventRoom.CanonicalEvent.Id)
              || driven.Any(p => !manager.EventSynchronizer.GetEventForPlayer(p).IsFinished)
              || ((IEnumerable<Task>)EventTasks.GetValue(manager.EventSynchronizer)!).Any(t => !t.IsCompleted));

@@ -637,6 +637,7 @@ internal static partial class HotCombatEngine
             if (cardDef.CardId == HotCustomCardId.BrightestFlame && curPlayIdx >= 0)
                 s.BrightestFlameMaxHpSpent += GetNamedVarInt(in s.Cards[curPlayIdx], cardDef, "MaxHp", 2);
 
+            byte playGainedMelodyMask = 0;
             if (cardDef.MelodyTagMask != 0)
             {
                 if (playCardUid == 0)
@@ -646,13 +647,26 @@ internal static partial class HotCombatEngine
                 }
                 for (int m = 0; m < 3; m++)
                 {
-                    if ((cardDef.MelodyTagMask & (1 << m)) != 0)
+                    byte melodyBit = (byte)(1 << m);
+                    if ((cardDef.MelodyTagMask & melodyBit) != 0)
                     {
                         if (s.Fool.MelodyStarted[m] == 0)
+                        {
+                            playGainedMelodyMask |= melodyBit;
                             s.Fool.FirstPlayCardUid[m] = playCardUid;
-                        s.Fool.MelodyStarted[m]++;
+                        }
+                        if (s.Fool.MelodyStarted[m] < byte.MaxValue)
+                            s.Fool.MelodyStarted[m]++;
                     }
                 }
+            }
+            // STS2 0.115.0 MelodyCmd.AllMelodiesCompletion(cardPlay): immutable snapshot at CardPlayStarted
+            // counting this play's own melody tags (-1 when fewer than 3 melodies are held).
+            short playAllMelodiesCompletion = -1;
+            if (HotFoolTarot.CountMelodies(in s) >= 3)
+            {
+                HotFoolState.EnsureMelodyResetSupported(s.Fool.MelodyResets);
+                playAllMelodiesCompletion = s.Fool.MelodyResets;
             }
 
             // Card-level BeforeCardPlayed (Stomp cost reduction when Attack played)
@@ -817,16 +831,18 @@ internal static partial class HotCombatEngine
                     PlayIndex = playIndex,
                     PlayCount = playCount,
                     IsAutoPlay = isAutoPlay,
+                    GainedMelodyMask = playGainedMelodyMask,
+                    AllMelodiesCompletion = playAllMelodiesCompletion,
                 };
                 DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardPlayed, ref afterArgs);
                 if (scratch.NeedsChoice)
                     return true;
             }
 
-            // Clear FirstPlayCardUid once the first melody play's AfterCardPlayed phase has completed
-            // (!scratch.NeedsChoice), so replaying the same card later this turn cannot re-trigger
-            // identity-based melody hooks (ViolentChordPower / SongPathPower).
-            if (cardDef.MelodyTagMask != 0 && playIndex == 0)
+            // Clear FirstPlayCardUid once the melody play's AfterCardPlayed phase has completed
+            // (!scratch.NeedsChoice) across any playIndex (including replays after a mid-series MelodyCmd.LoseAll);
+            // AfterCardPlayed melody listeners consume the immutable HotHookArgs snapshot fields instead.
+            if (cardDef.MelodyTagMask != 0)
             {
                 for (int m = 0; m < 3; m++)
                 {
@@ -974,6 +990,17 @@ internal static partial class HotCombatEngine
         int drawCount,
         bool fromHandDraw,
         out ushort lastDrawnCardDefId)
+        => DrawCards(ref s, ref cold, rules, scratch, drawCount, fromHandDraw, out lastDrawnCardDefId, default);
+
+    internal static int DrawCards(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int drawCount,
+        bool fromHandDraw,
+        out ushort lastDrawnCardDefId,
+        Span<ushort> drawnUidsOut)
     {
         lastDrawnCardDefId = 0;
         if (IsOverOrEnding(in s) || drawCount <= 0 || scratch.NeedsChoice)
@@ -1028,6 +1055,8 @@ internal static partial class HotCombatEngine
                 ushort drawnUid = s.Cards[drawnIdx].CardUid;
                 ushort drawnDefId = s.Cards[drawnIdx].CardDefId;
                 lastDrawnCardDefId = drawnDefId;
+                if (drawn < drawnUidsOut.Length)
+                    drawnUidsOut[drawn] = drawnUid;
                 HotCardDef drawnDef = rules.Cards[drawnDefId];
 
                 s.HistoryCardsDrawn++;
@@ -1137,6 +1166,33 @@ internal static partial class HotCombatEngine
             if (liveIdx >= 0)
                 AutoPlayCard(ref s, ref cold, rules, scratch, liveIdx);
         }
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> when a multi-card discard choice from Hand can trigger multiple Sly
+    /// auto-plays whose resolution order depends on discard selection order (at least 2 Sly cards
+    /// in hand and <paramref name="maxPicks"/> &gt;= 2). Non-Sly and single-Sly hands remain
+    /// unordered with zero extra branching.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasOrderSensitiveMultiDiscardInHand(in CombatHotState s, int maxPicks)
+    {
+        if (maxPicks < 2 || s.HandCount < 2)
+            return false;
+
+        int slyCount = 0;
+        int handCount = s.HandCount;
+        for (int i = 0; i < handCount; i++)
+        {
+            ref readonly HotCard c = ref s.Cards[i];
+            if ((c.LocalKeywordsMask & HotCardKeywordMask.Sly) != 0
+                || (c.Flags & HotCardFlags.IsSlyThisTurn) != 0)
+            {
+                if (++slyCount >= 2)
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>
@@ -1359,14 +1415,15 @@ internal static partial class HotCombatEngine
             case HotCustomCardId.Hotfix:
             case HotCustomCardId.Ignition:
             case HotCustomCardId.KnowThyPlace:
+            case HotCustomCardId.LockedIn:
             case HotCustomCardId.Mimic:
             case HotCustomCardId.Mirage:
-            case HotCustomCardId.Optimism:
             case HotCustomCardId.Prolong:
             case HotCustomCardId.Rainbow:
             case HotCustomCardId.Recall:
             case HotCustomCardId.SecretTechnique:
             case HotCustomCardId.SecretWeapon:
+            case HotCustomCardId.SteadyCadence:
             case HotCustomCardId.ThinkingAhead:
             case HotCustomCardId.Transfigure:
             case HotCustomCardId.Underworld:

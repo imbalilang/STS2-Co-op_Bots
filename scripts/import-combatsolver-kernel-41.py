@@ -25,6 +25,7 @@ from kernel_game_0_114_calculated_var_adaptations import apply_game_0_114_calcul
 from kernel_game_0_114_enemy_side_skip import apply_game_0_114_enemy_side_skip
 from kernel_game_0_114_juggling_compensation import apply_game_0_114_juggling_compensation
 from kernel_game_0_114_melodies import apply_game_0_114_melodies
+from kernel_game_0_115_adaptations import apply_game_0_115_adaptations
 import hashlib, json, argparse
 root=Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -709,6 +710,7 @@ for path in sorted(files):
     adapted = apply_game_0_114_juggling_compensation(relative.as_posix(), adapted)
     adapted = apply_game_0_114_melodies(relative.as_posix(), adapted)
     adapted = apply_party_runtime(relative.as_posix(), adapted)
+    adapted = apply_game_0_115_adaptations(relative.as_posix(), adapted)
     target=dest/relative; target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(adapted,encoding='utf-8')
 write_power_fork_support(dest)

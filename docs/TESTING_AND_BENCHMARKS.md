@@ -17,7 +17,7 @@ $ritsu = 'D:\SteamLibrary\steamapps\workshop\content\2868840\3747602295\compat\0
 $ritsuShared = 'D:\SteamLibrary\steamapps\workshop\content\2868840\3747602295\shared'
 ```
 
-先确认实际游戏版本、`sts2.dll`、`STS2-RitsuLib.dll` 和 `STS2-RitsuLib.Runtime.dll`。示例中的 `0.114.0` 是当前源码默认引用，不保证未来游戏更新仍兼容；更新后先验证依赖和原生行为。SDK 可以装在任意位置，仓库不要求下载维护者的 `work/dotnet-win/`。
+先确认实际游戏版本、`sts2.dll`、`STS2-RitsuLib.dll` 和 `STS2-RitsuLib.Runtime.dll`。游戏 v0.115.0 搭配 RitsuLib 0.6.21 时，后者提供的最新兼容目录仍为 `compat/0.114.0`，构建和独立类型检查都应使用这个目录及其同级的 `shared` 目录。SDK 可以装在任意位置，仓库不要求下载维护者的 `work/dotnet-win/`。
 
 ## 一次默认完整验证
 
@@ -32,6 +32,8 @@ pwsh -NoProfile -NonInteractive -File scripts/verify-project.ps1 `
 1. 生产 Release 构建，使用实际游戏和 RitsuLib 引用。
 2. 独立 TypeLoadCheck：故意不解析内核，确认壳仍可加载全部类型。
 3. 一次 `EnableKernelTests=true`、无程序过滤参数的完整 PatchSmoke，覆盖普通场景和内核场景。
+
+v0.115.0 的聚焦检查包括 `--manifest-only`（原生清单、两个依赖程序集和唯一初始化入口）、`--multi-human-only`（改票、撤票和锁票）、`--mixed-room-sync-only`（商店离场和事件同步）及 `--combatsolver106-solve-only`（逐席求解、旋律和双选）。可将 `COOPBOTS_CODEX_CARDS` 指向匹配游戏分支的本地 `cards.json`，在完整回归中附加卡牌数据对照。对照表里的 X 费、条件连击和延迟效果需要按原生行为判读。
 
 保存实际命令、退出码、原始日志、`summary.json`、冻结输入与 `gate-run-binding.json`。判据由 [AGENT.md §3](../AGENT.md) 定义；必须读非 PASS 诊断及失败原文，不只数绿行。
 

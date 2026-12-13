@@ -654,7 +654,7 @@ internal static partial class HotCombatEngine
                 break;
 
             case HotHookMask.ModifyDamageCap:
-                HandleModifyDamageCap(ref s, rules, powerIdx, powerId, ownerSlot, amount, ref args);
+                HandleModifyDamageCap(in s, rules, powerIdx, powerId, ownerSlot, amount, ref args);
                 break;
 
             case HotHookMask.ModifyBlockAdditive:
@@ -792,10 +792,12 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int picks = Math.Min(amount, Math.Min(drawCount, HotLimits.MaxChoicesPerAction));
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        // Preserve pick order: MoveCardToHandOrDiscard appends to Hand in selection order,
+                        // which downstream Hand-order effects (e.g., ToolsOfTheTrade auto-discard of Sly cards) observe.
+                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.MultiPick);
                         for (int pick = 0; pick < picks && pickedCount < s.DrawCount; pick++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -1060,7 +1062,7 @@ internal static partial class HotCombatEngine
     }
 
     private static void HandleModifyDamageCap(
-        ref CombatHotState s,
+        in CombatHotState s,
         HotRules rules,
         int powerIdx,
         HotPowerId powerId,
@@ -1112,7 +1114,7 @@ internal static partial class HotCombatEngine
                     if (brightestFlameId == 0 || args.CardDefId != brightestFlameId)
                     {
                         args.DecimalValue = 0m;
-                        DecrementPowerAt(ref s, rules, powerIdx);
+                        args.PowerDefId = s.Powers[powerIdx].PowerDefId;
                     }
                 }
                 break;
@@ -2150,6 +2152,7 @@ internal static partial class HotCombatEngine
         }
     }
 
+    internal static int LastHitTotalDamage => t_lastHitTotalDamage;
     internal static int LastHitTotalPlusOverkill => t_lastHitTotalPlusOverkill;
 
     [ThreadStatic]
@@ -2904,8 +2907,7 @@ internal static partial class HotCombatEngine
         if (!ownerParticipates)
         {
             if (powerId == HotPowerId.FlameBarrierPower
-                || powerId == HotPowerId.ConcoctPower
-                || (powerId == HotPowerId.TaintedPower && args.Side == HotCombatSide.Enemy))
+                || powerId == HotPowerId.ConcoctPower)
             {
                 RemovePowerAt(ref s, powerIdx);
                 s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
@@ -3232,6 +3234,12 @@ internal static partial class HotCombatEngine
 
         switch (powerId)
         {
+            case HotPowerId.TaintedPower:
+                // STS2 0.115.0 TaintedPower.cs:33-40: remove on owner's BeforeSideTurnStart (including extra turns).
+                RemovePowerAt(ref s, powerIdx);
+                s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+                break;
+
             case HotPowerId.SlothPower:
             case HotPowerId.VoidFormPower:
                 s.Powers[powerIdx].Aux0 = 0;
@@ -3442,7 +3450,7 @@ internal static partial class HotCombatEngine
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.MultiPick);
                         for (int k = 0; k < picks && pickedCount < s.HandCount && !IsOverOrEnding(in s); k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Transform))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -3490,10 +3498,13 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int picks = Math.Min(amount, Math.Min(handCount, HotLimits.MaxChoicesPerAction));
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        HotChoiceGroupFlags groupFlags = HasOrderSensitiveMultiDiscardInHand(in s, picks)
+                            ? HotChoiceGroupFlags.MultiPick
+                            : HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick;
+                        scratch.BeginChoiceGroup(groupFlags);
                         for (int k = 0; k < picks && pickedCount < s.HandCount; k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Discard))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;
@@ -3505,44 +3516,6 @@ internal static partial class HotCombatEngine
                     }
                     if (pickedCount > 0)
                         DiscardCardsAndDraw(ref s, ref cold, rules, scratch, pickedUids[..pickedCount], drawCount: 0);
-                }
-                break;
-
-            case HotPowerId.TyrannyPower:
-                if (ownerSlot == 0 && s.HandCount > 0)
-                {
-                    int handCount = s.HandCount;
-                    Span<ushort> pickedUids = stackalloc ushort[handCount <= amount
-                        ? Math.Min(handCount, HotLimits.MaxCards)
-                        : HotLimits.MaxChoicesPerAction];
-                    int pickedCount = 0;
-                    if (handCount <= amount)
-                    {
-                        // 0.113.1 TyrannyPower.cs:36 & CardSelectCmd.cs:677-680: !RequireManualConfirmation && handCount <= amount bypasses selector in Hand pile order.
-                        pickedCount = SnapshotPileCardUids(in s, HotPileKind.Hand, pickedUids);
-                    }
-                    else
-                    {
-                        int picks = Math.Min(amount, Math.Min(handCount, HotLimits.MaxChoicesPerAction));
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
-                        for (int k = 0; k < picks && pickedCount < s.HandCount; k++)
-                        {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
-                                return;
-                            if (sel.CardUidOrIndex != 0)
-                                pickedUids[pickedCount++] = sel.CardUidOrIndex;
-                        }
-                        scratch.EndChoiceGroup();
-                        FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
-                        if (IsOverOrEnding(in s) || scratch.NeedsChoice)
-                            return;
-                    }
-                    for (int i = 0; i < pickedCount && !IsOverOrEnding(in s) && !scratch.NeedsChoice; i++)
-                    {
-                        int idx = FindCardIndexByUid(in s, HotPileKind.Hand, pickedUids[i]);
-                        if (idx >= 0)
-                            ExhaustCard(ref s, ref cold, rules, scratch, idx, causedByEthereal: false);
-                    }
                 }
                 break;
 
@@ -3620,10 +3593,12 @@ internal static partial class HotCombatEngine
                     else
                     {
                         int picks = Math.Min(amount, Math.Min(drawCount, HotLimits.MaxChoicesPerAction));
-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+                        // Preserve pick order: MoveCardToHandOrDiscard appends to Hand in selection order,
+                        // which downstream Hand-order effects (e.g., ToolsOfTheTrade auto-discard of Sly cards) observe.
+                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.MultiPick);
                         for (int k = 0; k < picks && pickedCount < s.DrawCount; k++)
                         {
-                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold))
+                            if (!RequestChoiceExcluding(ref s, scratch, HotChoiceKind.DrawPile, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                                 return;
                             if (sel.CardUidOrIndex != 0)
                                 pickedUids[pickedCount++] = sel.CardUidOrIndex;

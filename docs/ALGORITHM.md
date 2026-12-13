@@ -17,7 +17,7 @@ flowchart LR
 
 宿主的 [`BotRuntime.cs`](../src/CoopBots/BotRuntime.cs) 和 [`KernelCombatPlanner.cs`](../src/CoopBots/KernelCombatPlanner.cs) 调度决策，[`KernelCombatCapture.cs`](../src/CoopBots/KernelCombatCapture.cs) 把实盘交给内核。游戏线程负责读实盘和部署动作；后台工作处理捕获后的模拟状态。
 
-在 v0.114.0 上，普通战斗首步由 `BotRuntime.HotPlanner.cs` 调用 `CombatSolver106Driver.Poll`。游戏线程逐席捕获快照，一个后台任务按剩余时间为各席求解。主机只比较可执行首步的即时队伍收益，每次出手后重新捕获。上游热状态只有一个角色槽位。真人仍在行动、队友目标、显式集火、低性能档或已记录的阶段选牌会使用下述多人规划器。环境变量 `COOPBOTS_CS106_DRIVER=0` 可对整场使用该规划器。
+在游戏 v0.115.0 上，普通战斗使用 CombatSolver v1.1.1。首步由 `BotRuntime.HotPlanner.cs` 调用 `CombatSolver106Driver.Poll`。游戏线程逐席捕获快照，一个后台任务按剩余时间为各席求解。主机只比较可执行首步的即时队伍收益，每次出手后重新捕获。上游热状态只有一个角色槽位。真人仍在行动、队友目标、显式集火、低性能档或已记录的阶段选牌会使用下述多人规划器。环境变量 `COOPBOTS_CS106_DRIVER=0` 可对整场使用该规划器。
 
 即时选牌随原生动作编号和房间位置发送。客户端确认收到计划后房主才提交动作，各端按实体牌的状态键和出现序号匹配。药水记录使用者、槽位、目标及实际选牌人。回合开始的菜单由 `BotTurnStartChoiceSync` 维护。
 

@@ -30,7 +30,7 @@ internal static class CalculatedVarSpecRegistry
         typeof(Flechettes), typeof(Rend), typeof(GoldAxe), typeof(FlakCannon), typeof(LunarBlast), typeof(Murder),
         typeof(CompileDriver), typeof(Finisher), typeof(Bully), typeof(BeatIntoShape), typeof(DeathMarch),
         typeof(DemonicShield), typeof(Barrage), typeof(CrescentSpear), typeof(BodySlam), typeof(AshenStrike),
-        typeof(Anguish), typeof(HarmonicShield), typeof(RhythmStrike), typeof(MyShinies),
+        typeof(Anguish), typeof(HarmonicShield), typeof(SteadyCadence), typeof(RhythmStrike), typeof(MyShinies),
         typeof(TheTower), typeof(WahSymphony),
     ];
 
@@ -142,7 +142,7 @@ internal static class CalculatedVarSpecRegistry
                 candidate.Preview.CanonicalStarCost >= 0 || candidate.Preview.HasStarCostX),
             AshenStrike => playerState.ExhaustPile.Cards.Count,
             Anguish => CountGeneratedSadness(simulator, model.Owner),
-            HarmonicShield or RhythmStrike => combat.MelodyCount(model.Owner),
+            HarmonicShield or SteadyCadence or RhythmStrike => combat.MelodyCount(model.Owner),
             MyShinies => (decimal)model.Owner.Gold / model.DynamicVars.Gold.BaseValue,
             TheTower => model.Owner.RunState.TotalFloor,
             WahSymphony => playerState.AllCards.Count(candidate =>
@@ -156,7 +156,7 @@ internal static class CalculatedVarSpecRegistry
             or Synchronize or Protector or NoEscape or Flechettes or Rend or GoldAxe or FlakCannon
             or LunarBlast or Murder or CompileDriver or Finisher or Bully or BeatIntoShape
             or DeathMarch or DemonicShield or Barrage or CrescentSpear or BodySlam or AshenStrike
-            or Anguish or HarmonicShield or RhythmStrike or MyShinies or TheTower or WahSymphony;
+            or Anguish or HarmonicShield or SteadyCadence or RhythmStrike or MyShinies or TheTower or WahSymphony;
     }
 
     private static int CountGeneratedSadness(CombatPredictionSimulator simulator, Player player)

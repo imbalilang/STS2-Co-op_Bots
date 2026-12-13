@@ -524,14 +524,13 @@ internal static class LatestRunChoiceRepairScenarios
         using var sync = new EventSynchronizer(new RunLocationTargetedMessageBuffer(net), net, state, state, players[0].NetId, 42);
         Set(manager, nameof(RunManager.EventSynchronizer), sync);
         var canonical = ModelDb.Event<BattlewornDummy>(); state.PushRoom(new EventRoom(canonical));
-        var events = (List<EventModel>)AccessTools.Field(typeof(EventSynchronizer), "_events").GetValue(sync)!;
         Check(RoomWork.Waiting(manager, state) == "event choices/effects pending",
             "an event room installed before BeginEvent must wait without indexing an empty seat list");
-        events.Add(canonical.ToMutable());
+        sync.AddEvent(canonical.ToMutable());
         Check(RoomWork.Waiting(manager, state) == "event choices/effects pending",
             "a partially initialized multiplayer event must wait before indexing its second seat");
-        events.Add(canonical.ToMutable());
-        foreach (var e in events) Set(e, nameof(EventModel.IsFinished), true);
+        sync.AddEvent(canonical.ToMutable());
+        foreach (var e in sync.Events) Set(e, nameof(EventModel.IsFinished), true);
         var effects = (List<Task>)AccessTools.Field(typeof(EventSynchronizer), "_pendingOptionTasks").GetValue(sync)!;
         var pending = new TaskCompletionSource(); effects.Add(pending.Task);
         Check(RoomWork.Waiting(manager, state) == "event choices/effects pending",

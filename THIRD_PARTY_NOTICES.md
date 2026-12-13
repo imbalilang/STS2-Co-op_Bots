@@ -1,10 +1,10 @@
 # CoopBots third-party attribution
 
-## Current source snapshot (2026-12-03)
+## Current source snapshot (2026-12-14)
 
-The shipped decision engine is CombatSolver **v1.0.6** (HotKernel/HotSearch),
+The shipped decision engine is CombatSolver **v1.1.1** (HotKernel/HotSearch),
 vendored as `src/CoopBots.CombatSolver106/` and distributed as
-`CoopBots.CombatSolver106.dll`; its sources are pinned by
+`CoopBots.CombatSolver106.dll`; its sources at commit `4b70ef5ff87470330bbbf91f0f97975ac019c5eb` are pinned by
 `scripts/import-combatsolver-106-full.py`. The **0.41.0** import remains in
 `src/CoopBots.Kernel/UPSTREAM.json` as the multiplayer simulator for joint
 actions, interactive human turns and phase choices. The 0.33.9
@@ -14,12 +14,12 @@ Publishing CoopBots' source and contributor/Agent tooling does not relicense
 third-party work under CoopBots' MIT License. The recorded permissions and
 attributions below remain applicable.
 
-CombatSolver v0.41.0 and v1.0.6 both publish an MIT license, copyright 2026
+CombatSolver v0.41.0 and v1.1.1 both publish an MIT license, copyright 2026
 Torch1230 and contributors, including work derived from Random Foreseer by
 hotwords123. Their full texts are included in
-`licenses/CombatSolver-0.41.0-MIT.txt` and `licenses/CombatSolver-1.0.6-MIT.txt`,
+`licenses/CombatSolver-0.41.0-MIT.txt` and `licenses/CombatSolver-1.1.1-MIT.txt`,
 copied from https://github.com/Torch1230/CombatSolver/blob/v0.41.0/LICENSE and
-https://github.com/Torch1230/CombatSolver/blob/v1.0.6/LICENSE.
+https://github.com/Torch1230/CombatSolver/blob/v1.1.1/LICENSE.
 Random Foreseer 0.13.14's MIT license, copyright 2026 hotwords123, is included
 in `licenses/RandomForeseer-0.13.14-MIT.txt` from the local upstream reference.
 Statements about the older 0.33.9 licensing status below are historical;

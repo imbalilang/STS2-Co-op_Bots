@@ -10,6 +10,23 @@ using MegaCrit.Sts2.Core.Saves.Runs;
 
 namespace CoopBots;
 
+// 0.115 waits for a final message after each peer's purchases. Only virtual
+// seats lack a connection. A human using autopilot still sends the real message.
+[HarmonyPatch(typeof(MerchantSynchronizer), nameof(MerchantSynchronizer.BeforeLocalMerchantExited))]
+internal static class MerchantExitBotPatch
+{
+    private static readonly Action<MerchantSynchronizer, ulong> MarkLeaving =
+        AccessTools.MethodDelegate<Action<MerchantSynchronizer, ulong>>(
+            AccessTools.Method(typeof(MerchantSynchronizer), "MarkPlayerLeaving"));
+
+    private static void Postfix(MerchantSynchronizer __instance, IRunState ____runState)
+    {
+        foreach (var player in ____runState.Players)
+            if (BotRegistry.IsBot(player.NetId))
+                MarkLeaving(__instance, player.NetId);
+    }
+}
+
 /// <summary>
 /// Virtual players do not own a network connection. Seed the combat sync barrier
 /// with each bot's deterministic local state, while real peers still exchange and

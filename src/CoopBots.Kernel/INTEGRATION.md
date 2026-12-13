@@ -1,6 +1,10 @@
 # CombatSolver 内核接入进度（开发中，2026-09-13）
 
-## 当前落地范围
+## 当前接入（2026-12-14）
+
+游戏 v0.115.0 通过主清单的 `extra_dlls` 依次加载 `CoopBots.CombatSolver106.dll`（CombatSolver v1.1.1）和 `CoopBots.Kernel.dll`（0.41 多人模拟与适配）。构建时 RitsuLib 0.6.21 使用 `compat/0.114.0` 和 `shared`。当前逐席与多人规划器的分工见 [算法说明](../../docs/ALGORITHM.md)，生成规则见 [导入差异](VENDOR_DEVIATIONS.md)。
+
+## 早期接入范围
 
 - 267 份上游完整源码文件，加 1 个提取的进度 DTO。保留 Engine / Prediction / Search 与必要运行时支持，命名空间统一改为 `CoopBots.Kernel.Vendor`。逐文件来源记录见 `UPSTREAM.json`。
 - 不加载原 CombatSolver 的 ModInitializer、界面、自动部署或联网功能。`CombatReplayOutcome.cs` 保留来源记录但不参与编译，它依赖原求解器控制器并含单人假设。

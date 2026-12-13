@@ -13,6 +13,7 @@ internal struct HotRolloutStats
     public int RolloutVictoriesFound;
     public int RolloutVictoriesPromoted;
     public int RolloutCapacityDrops;
+    public bool NodeArenaLimitReached;
     public long RolloutElapsedTicks;
     public long RolloutAllocatedBytes;
 
@@ -29,6 +30,7 @@ internal readonly struct HotMiniRolloutResult
     public readonly int StrategyGoalHpCredit;
     public readonly int StrategyGoalCount;
     public readonly bool IsVictory;
+    public readonly bool SummaryIsVictory;
     public readonly bool IsDefeat;
     public readonly bool IsEventDefeat;
     public readonly bool HasTheftLoss;
@@ -47,7 +49,8 @@ internal readonly struct HotMiniRolloutResult
         int strategyGoalHpCredit = 0,
         int strategyGoalCount = 0,
         bool hasTheftLoss = false,
-        byte deathSaveUseCount = 0)
+        byte deathSaveUseCount = 0,
+        bool? summaryIsVictory = null)
     {
         Score = score;
         HpLost = hpLost;
@@ -56,6 +59,7 @@ internal readonly struct HotMiniRolloutResult
         StrategyGoalHpCredit = strategyGoalHpCredit;
         StrategyGoalCount = strategyGoalCount;
         IsVictory = isVictory;
+        SummaryIsVictory = summaryIsVictory ?? isVictory;
         IsDefeat = isDefeat;
         IsEventDefeat = isEventDefeat;
         HasTheftLoss = hasTheftLoss;
@@ -82,12 +86,12 @@ internal sealed class HotRolloutEvaluator : IDisposable
 {
     private const int MaxActionsPerRolloutTurn = 24;
     private const int MaxTotalRolloutSteps = 96;
+    private const int MaxForcedTraceAttempts = 8;
     private const int MaxTraceChoicesPerPilot = 256;
     private const int ActionBufferSize = 128;
     private const int ChoiceBufferSize = 128;
     private const int InitialPromotedStepCapacity = 256;
     private const int InitialPromotedChoiceCapacity = 256;
-    private const int TrimPromotedStepThreshold = 4096;
 
     private enum RolloutPilotKind : byte
     {
@@ -99,6 +103,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
     private struct HotRolloutTraceStep
     {
         public HotAction Action;
+        public ushort CardUid;
+        public ushort CardDefId;
+        public uint TargetCombatId;
         public byte ChoiceCount;
         public int ChoiceOffset;
     }
@@ -107,11 +114,36 @@ internal sealed class HotRolloutEvaluator : IDisposable
     private struct HotRolloutCandidateResult
     {
         public long RolloutScore;
+        public long CacheBaseScore;
+        public ushort RolloutRank;
         public int OwnerWorker;
         public int PromotedStepStart;
         public int PromotedStepCount;
         public bool Completed;
         public bool HasPromotableVictory;
+        public bool FromCache;
+        public bool ForcePilotB;
+        public byte CacheKind; // 0 = not cacheable, 1 = ongoing-clean offsetable, 2 = exact full key
+        public HotRouteKey PromotedVictoryUpperBoundKey;
+    }
+
+    private const int RolloutCacheSets = 131_072;
+    private const int RolloutCacheSetMask = RolloutCacheSets - 1;
+    private const int RolloutCacheEntries = RolloutCacheSets * 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HotRolloutCacheEntry
+    {
+        public ulong KeyLo;
+        public ulong KeyHi;
+        public long RolloutScore;   // EntryKind==1: unclamped base score (at cost=0, parentAction=0); EntryKind==2: final score
+        public ulong FullPolicyFp;  // Used only when EntryKind == 2
+        public int NetPotionCostCenti;
+        public ushort ActionCount;
+        public ushort PotionMask;
+        public ushort RolloutRank;
+        public byte HorizonAndMode; // bit 7 = Occupied, bits 3..6 = horizonTurns (0..15), bits 0..2 = evalMode (0..7)
+        public byte EntryKind;      // 1 = ongoing-clean offsetable, 2 = exact full key
     }
 
     private const ulong AttackRelicMask = (1UL << (int)RelicCounterId.PenNib) | (1UL << (int)RelicCounterId.Nunchaku);
@@ -127,19 +159,35 @@ internal sealed class HotRolloutEvaluator : IDisposable
     private struct FastTurnContext
     {
         public int UnblockedIncoming;
+        public int MinSandpitTurns;
+        public int SteamNextTurnThreat;
+        public int EscalatingSteamThreat;
         public int PlayerStrength;
         public int PlayerDexterity;
         public int AliveEnemies;
         public int RevivingEnemies;
+        public int SlothPlaysRemaining;
         public bool PlayerWeak;
         public bool PlayerFrail;
         public bool HasActiveScaling;
         public bool HasRetainHand;
         public bool PreservesExcessBlock;
         public bool HasStratagemPower;
+        public bool HasHighCostOrXCardInLiveDeck;
         public ushort LiveThiefMask;
         public ushort LiveHopperFlutterMask;
+        public ushort SteamPhase1NeedsWeakMask;
+        public ushort SteamPhase0Mask;
         public bool HasLiveEscapingThief;
+    }
+
+    private struct HandUpgradeContext
+    {
+        public bool Active;
+        public bool HasAffordableDraw;
+        public bool HasUpgradableTarget;
+        public int MinEnergyCost;
+        public int MinStarCost;
     }
 
     private struct RolloutStrategyContext
@@ -172,6 +220,10 @@ internal sealed class HotRolloutEvaluator : IDisposable
         public readonly HotRolloutTraceStep[] TraceStepsB = new HotRolloutTraceStep[MaxTotalRolloutSteps];
         public readonly HotChoiceSelection[] TraceChoicesB = new HotChoiceSelection[MaxTraceChoicesPerPilot];
 
+        public HotColdSidecar? InjectedCold;
+        public readonly HotRolloutTraceStep[] InjectedSteps = new HotRolloutTraceStep[MaxTotalRolloutSteps];
+        public readonly HotChoiceSelection[] InjectedChoices = new HotChoiceSelection[MaxTraceChoicesPerPilot];
+
         // Per-wave compact slab holding only promotable victory traces discovered by this worker.
         public HotRolloutTraceStep[] PromotedSteps = new HotRolloutTraceStep[InitialPromotedStepCapacity];
         public int PromotedStepCount;
@@ -185,16 +237,22 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
         public void ResetWave()
         {
-            if (PromotedSteps.Length > TrimPromotedStepThreshold)
-                PromotedSteps = new HotRolloutTraceStep[InitialPromotedStepCapacity];
-            if (PromotedChoices.Length > TrimPromotedStepThreshold)
-                PromotedChoices = new HotChoiceSelection[InitialPromotedChoiceCapacity];
             PromotedStepCount = 0;
             PromotedChoiceCount = 0;
             WaveSteps = 0;
             WaveVictoriesFound = 0;
             WaveCapacityDrops = 0;
             WaveAllocatedBytes = 0;
+        }
+
+        public void Prepare(int rootCount)
+        {
+            int steps = rootCount * MaxTotalRolloutSteps;
+            int choices = rootCount * MaxTraceChoicesPerPilot;
+            if (PromotedSteps.Length < steps)
+                PromotedSteps = new HotRolloutTraceStep[steps];
+            if (PromotedChoices.Length < choices)
+                PromotedChoices = new HotChoiceSelection[choices];
         }
 
         public int SavePromotedTrace(
@@ -205,14 +263,19 @@ internal sealed class HotRolloutEvaluator : IDisposable
             if (stepCount <= 0)
                 return -1;
 
-            int totalChoices = 0;
-            for (int i = 0; i < stepCount; i++)
-                totalChoices += srcSteps[i].ChoiceCount;
-
             if (PromotedStepCount + stepCount > PromotedSteps.Length)
-                Array.Resize(ref PromotedSteps, Math.Max(PromotedSteps.Length * 2, PromotedStepCount + stepCount));
-            if (totalChoices > 0 && PromotedChoiceCount + totalChoices > PromotedChoices.Length)
-                Array.Resize(ref PromotedChoices, Math.Max(PromotedChoices.Length * 2, PromotedChoiceCount + totalChoices));
+            {
+                int next = Math.Max(PromotedSteps.Length * 2, PromotedStepCount + stepCount);
+                Array.Resize(ref PromotedSteps, next);
+            }
+            int neededChoices = 0;
+            for (int i = 0; i < stepCount; i++)
+                neededChoices += srcSteps[i].ChoiceCount;
+            if (PromotedChoiceCount + neededChoices > PromotedChoices.Length)
+            {
+                int next = Math.Max(PromotedChoices.Length * 2, PromotedChoiceCount + neededChoices);
+                Array.Resize(ref PromotedChoices, next);
+            }
 
             int stepStart = PromotedStepCount;
             for (int i = 0; i < stepCount; i++)
@@ -240,21 +303,47 @@ internal sealed class HotRolloutEvaluator : IDisposable
     private readonly int _maxWorkers;
     private readonly HotRolloutWorkspace[] _workspaces;
     private HotRolloutCandidateResult[] _results;
+    private int[] _jobRoots = new int[256];
+    private readonly HotSearchWorkers _workers;
+    private readonly bool _ownsWorkers;
+    private readonly Action<int> _evaluateWorker;
+    private HotNodeArena _jobNodes = null!;
+    private PackedStateArena _jobStates = null!;
+    private HotRules _jobRules = null!;
+    private HotSearchPolicy _jobPolicy;
+    private ulong _jobEvalPolicyFingerprint;
+    private ulong _jobFullPolicyFingerprint;
+    private HotEvalLookup _jobLookup;
+    private HotEvalMode _jobMode;
+    private int _jobHorizon;
+    private bool _jobRelaxRunEndingOngoingHp;
+    private int _jobCount;
+    private int _jobWorkers;
+    private int _nextJobIndex;
+    private CancellationToken _jobCancellation;
+    private HotRolloutCacheEntry[]? _rolloutCache;
+    private HotRules? _rolloutCacheRules;
     private CombatHotState _commitState;
-    private CombatHotState _commitBeforeStepState;
     private readonly HotExecScratch _commitScratch = new();
     private readonly HotSearchNode[] _stagedPromoteNodes = new HotSearchNode[MaxTotalRolloutSteps];
     private readonly int[] _stagedPromoteChoiceStarts = new int[MaxTotalRolloutSteps];
     private readonly byte[] _stagedPromoteChoiceCounts = new byte[MaxTotalRolloutSteps];
     private bool _disposed;
 
-    public HotRolloutEvaluator(int maxDegreeOfParallelism)
+    public HotRolloutEvaluator(int maxDegreeOfParallelism) : this(maxDegreeOfParallelism, null)
+    {
+    }
+
+    internal HotRolloutEvaluator(int maxDegreeOfParallelism, HotSearchWorkers? workers)
     {
         _maxWorkers = Math.Clamp(maxDegreeOfParallelism, 1, HotSearchConstants.MaximumSearchMaxDegreeOfParallelism);
         _workspaces = new HotRolloutWorkspace[_maxWorkers];
         for (int i = 0; i < _maxWorkers; i++)
             _workspaces[i] = new HotRolloutWorkspace();
         _results = new HotRolloutCandidateResult[256];
+        _workers = workers ?? new HotSearchWorkers(_maxWorkers);
+        _ownsWorkers = workers == null;
+        _evaluateWorker = EvaluateWorker;
     }
 
     /// <summary>
@@ -276,6 +365,40 @@ internal sealed class HotRolloutEvaluator : IDisposable
         ref HotRolloutStats stats,
         CancellationToken cancellationToken)
     {
+        bool dummyHasBest = false;
+        HotRouteKey dummyBestKey = default;
+        EvaluateTurnBoundary(
+            shortlistNodeIds,
+            nodeArena,
+            mainStateArena,
+            rules,
+            in policy,
+            in evalLookup,
+            evalMode,
+            horizonTurns,
+            victoriesOut,
+            ref dummyHasBest,
+            ref dummyBestKey,
+            ref stats,
+            cancellationToken);
+    }
+
+    internal void EvaluateTurnBoundary(
+        ReadOnlySpan<int> shortlistNodeIds,
+        HotNodeArena nodeArena,
+        PackedStateArena mainStateArena,
+        HotRules rules,
+        in HotSearchPolicy policy,
+        in HotEvalLookup evalLookup,
+        HotEvalMode evalMode,
+        int horizonTurns,
+        List<int> victoriesOut,
+        ref bool runningHasBestVictory,
+        ref HotRouteKey runningBestVictoryKey,
+        ref HotRolloutStats stats,
+        CancellationToken cancellationToken,
+        bool relaxRunEndingOngoingHp = false)
+    {
         int count = shortlistNodeIds.Length;
         if (count == 0 || horizonTurns <= 0)
             return;
@@ -283,83 +406,45 @@ internal sealed class HotRolloutEvaluator : IDisposable
         long startTicks = Stopwatch.GetTimestamp();
         EnsureResultCapacity(count);
 
+        if (_rolloutCache == null)
+        {
+            _rolloutCache = new HotRolloutCacheEntry[RolloutCacheEntries];
+            _rolloutCacheRules = rules;
+        }
+        else if (!ReferenceEquals(_rolloutCacheRules, rules))
+        {
+            Array.Clear(_rolloutCache);
+            _rolloutCacheRules = rules;
+        }
+
         int workerCount = _maxWorkers == 1 || count <= 2
             ? 1
             : Math.Min(_maxWorkers, count);
 
+        bool omitMonsterLog = rules.CanOmitMonsterLogOverflow;
         for (int w = 0; w < workerCount; w++)
+        {
             _workspaces[w].ResetWave();
-
-        if (workerCount == 1)
-        {
-            HotRolloutWorkspace ws = _workspaces[0];
-            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                EvaluateCandidate(
-                    ws,
-                    workerIdx: 0,
-                    shortlistNodeIds[i],
-                    nodeArena,
-                    mainStateArena,
-                    rules,
-                    in policy,
-                    in evalLookup,
-                    evalMode,
-                    horizonTurns,
-                    out _results[i]);
-            }
-            ws.WaveAllocatedBytes = Math.Max(0, GC.GetAllocatedBytesForCurrentThread() - allocBefore);
+            _workspaces[w].Scratch.OmitMonsterLogOverflow = omitMonsterLog;
         }
-        else
-        {
-            int[] nodeArray = System.Buffers.ArrayPool<int>.Shared.Rent(count);
-            shortlistNodeIds.CopyTo(nodeArray);
-            int cursor = 0;
-            int batchSize = Math.Clamp(count / (workerCount * 4), 1, 4);
 
-            HotSearchPolicy policyCopy = policy;
-            HotEvalLookup lookupCopy = evalLookup;
-
-            try
-            {
-                Parallel.For(0, workerCount, workerIdx =>
-                {
-                    HotRolloutWorkspace ws = _workspaces[workerIdx];
-                    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-
-                    while (!cancellationToken.IsCancellationRequested)
-                    {
-                        int start = Interlocked.Add(ref cursor, batchSize) - batchSize;
-                        if (start >= count)
-                            break;
-                        int end = Math.Min(start + batchSize, count);
-                        for (int i = start; i < end; i++)
-                        {
-                            EvaluateCandidate(
-                                ws,
-                                workerIdx,
-                                nodeArray[i],
-                                nodeArena,
-                                mainStateArena,
-                                rules,
-                                in policyCopy,
-                                in lookupCopy,
-                                evalMode,
-                                horizonTurns,
-                                out _results[i]);
-                        }
-                    }
-
-                    ws.WaveAllocatedBytes = Math.Max(0, GC.GetAllocatedBytesForCurrentThread() - allocBefore);
-                });
-            }
-            finally
-            {
-                System.Buffers.ArrayPool<int>.Shared.Return(nodeArray, clearArray: false);
-            }
-        }
+        PrepareBatch(count, workerCount);
+        shortlistNodeIds.CopyTo(_jobRoots);
+        _jobNodes = nodeArena;
+        _jobStates = mainStateArena;
+        _jobRules = rules;
+        _jobPolicy = policy;
+        _jobEvalPolicyFingerprint = policy.ComputeEvalCacheFingerprint(relaxRunEndingOngoingHp);
+        _jobFullPolicyFingerprint = policy.ComputeCacheFingerprint(relaxRunEndingOngoingHp);
+        _jobLookup = evalLookup;
+        _jobMode = evalMode;
+        _jobHorizon = horizonTurns;
+        _jobRelaxRunEndingOngoingHp = relaxRunEndingOngoingHp;
+        _jobCount = count;
+        _jobWorkers = workerCount;
+        _nextJobIndex = 0;
+        _jobCancellation = cancellationToken;
+        _workers.Run(workerCount, _evaluateWorker);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -374,6 +459,38 @@ internal sealed class HotRolloutEvaluator : IDisposable
             stats.RolloutAllocatedBytes += ws.WaveAllocatedBytes;
         }
 
+        int promotedSteps = 0;
+        int promotableWins = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ref readonly HotRolloutCandidateResult r = ref _results[i];
+            if (!r.HasPromotableVictory)
+                continue;
+            if (runningHasBestVictory
+                && !HotRouteQuality.IsBetter(in r.PromotedVictoryUpperBoundKey, in runningBestVictoryKey, in policy, includeOptionalPotionCost: true))
+            {
+                continue;
+            }
+            promotedSteps += r.PromotedStepCount;
+            promotableWins++;
+        }
+        if (promotableWins > 0 && !nodeArena.TryPrepareBatch(promotedSteps, promotableWins * MaxTraceChoicesPerPilot))
+        {
+            stats.NodeArenaLimitReached = true;
+            stats.RolloutCapacityDrops++;
+            return;
+        }
+        if (promotableWins > 0)
+            victoriesOut.EnsureCapacity(victoriesOut.Count + promotableWins);
+
+        HotRolloutCacheEntry[] cache = _rolloutCache;
+        ulong evalPolicyFp = _jobEvalPolicyFingerprint;
+        ulong fullPolicyFp = _jobFullPolicyFingerprint;
+        bool canCacheBatch = horizonTurns <= 15 && (uint)evalMode <= 7u;
+        byte horizonAndMode = canCacheBatch
+            ? (byte)(0x80 | ((horizonTurns & 0xF) << 3) | ((int)evalMode & 0x7))
+            : (byte)0;
+
         // Strict deterministic commit order: 0 .. count - 1!
         for (int i = 0; i < count; i++)
         {
@@ -384,11 +501,51 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
             ref HotSearchNode node = ref nodeArena.GetRef(nodeId);
             node.RolloutScore = res.RolloutScore;
+            node.RolloutRank = res.RolloutRank;
             node.Flags |= HotNodeFlags.HasRolloutScore;
+
+            if (canCacheBatch && res.CacheKind != 0 && !res.FromCache)
+            {
+                ComputeRolloutCacheKeys(in node.Hash, evalPolicyFp, res.ForcePilotB, out ulong keyLo, out ulong keyHi);
+                int baseIdx = ComputeRolloutCacheSet(keyLo, keyHi, horizonAndMode) << 1;
+                int netCostCenti = res.CacheKind == 2
+                    ? HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(node.PotionStrategicCost, node.OptionalPaidPotionCount, in policy)
+                    : 0;
+                HotRolloutCacheEntry entry = new()
+                {
+                    KeyLo = keyLo,
+                    KeyHi = keyHi,
+                    RolloutScore = res.CacheBaseScore,
+                    FullPolicyFp = res.CacheKind == 2 ? fullPolicyFp : 0UL,
+                    NetPotionCostCenti = netCostCenti,
+                    ActionCount = res.CacheKind == 2 ? node.ActionCount : (ushort)0,
+                    PotionMask = res.CacheKind == 2 ? node.PotionMask : (ushort)0,
+                    RolloutRank = res.RolloutRank,
+                    HorizonAndMode = horizonAndMode,
+                    EntryKind = res.CacheKind,
+                };
+                ref HotRolloutCacheEntry w0 = ref cache[baseIdx];
+                if (w0.HorizonAndMode == horizonAndMode && w0.KeyLo == keyLo && w0.KeyHi == keyHi && w0.EntryKind == entry.EntryKind)
+                {
+                    w0 = entry;
+                }
+                else
+                {
+                    cache[baseIdx + 1] = w0;
+                    w0 = entry;
+                }
+            }
 
             if (res.HasPromotableVictory && res.PromotedStepCount > 0)
             {
+                if (runningHasBestVictory
+                    && !HotRouteQuality.IsBetter(in res.PromotedVictoryUpperBoundKey, in runningBestVictoryKey, in policy, includeOptionalPotionCost: true))
+                {
+                    continue;
+                }
+
                 HotRolloutWorkspace ownerWs = _workspaces[res.OwnerWorker];
+                int prevVictories = victoriesOut.Count;
                 if (TryPromoteRolloutVictory(
                     nodeId,
                     ownerWs,
@@ -403,11 +560,50 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     victoriesOut))
                 {
                     stats.RolloutVictoriesPromoted++;
+                    if (victoriesOut.Count > prevVictories)
+                    {
+                        HotRouteKey exactKey = HotRouteQuality.Capture(in nodeArena.GetRef(victoriesOut[^1]), in policy);
+                        if (!runningHasBestVictory
+                            || HotRouteQuality.IsBetter(in exactKey, in runningBestVictoryKey, in policy, includeOptionalPotionCost: true))
+                        {
+                            runningHasBestVictory = true;
+                            runningBestVictoryKey = exactKey;
+                        }
+                    }
                 }
             }
         }
 
         stats.RolloutElapsedTicks += Stopwatch.GetTimestamp() - startTicks;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ComputeRolloutCacheKeys(
+        in HotHash128 stateHash,
+        ulong evalPolicyFingerprint,
+        bool forcePilotB,
+        out ulong keyLo,
+        out ulong keyHi)
+    {
+        ulong mix = forcePilotB ? (evalPolicyFingerprint ^ 0xD6E8FEB86659FD93UL) : evalPolicyFingerprint;
+        keyLo = stateHash.Lo ^ mix;
+        keyHi = stateHash.Hi ^ unchecked(mix * 0x9E3779B97F4A7C15UL);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ComputeRolloutCacheSet(
+        ulong keyLo,
+        ulong keyHi,
+        byte horizonAndMode)
+    {
+        unchecked
+        {
+            ulong h = keyLo
+                ^ (keyHi * 0xBF58476D1CE4E5B9UL)
+                ^ ((ulong)horizonAndMode * 0x94D049BB133111EBUL);
+            h ^= h >> 29;
+            return (int)(h & RolloutCacheSetMask);
+        }
     }
 
     /// <summary>
@@ -428,21 +624,62 @@ internal sealed class HotRolloutEvaluator : IDisposable
         HotEvalMode evalMode,
         int maxTurnsAhead,
         int parentNetPotionCostCenti = 0,
-        int parentActionCount = 0)
+        int parentActionCount = 0,
+        bool relaxRunEndingOngoingHp = false)
     {
-        probeState = postChoiceState;
+        CombatHotState.CopyLiveFrom(in postChoiceState, ref probeState);
         HotParallelExpander.AssignDeterministicCardUids(ref probeState);
+        CombatHotState preStepState = default;
+        return EvaluateChoiceProbeInPlace(
+            ref probeState,
+            ref preStepState,
+            postChoiceCold,
+            probeScratch,
+            probeActionBuf,
+            probeChoiceBuf,
+            rules,
+            in policy,
+            in evalLookup,
+            evalMode,
+            maxTurnsAhead,
+            parentNetPotionCostCenti,
+            parentActionCount,
+            relaxRunEndingOngoingHp);
+    }
+
+    /// <summary>
+    /// In-place zero-copy variant of <see cref="EvaluateChoiceProbe"/>: mutates caller-owned
+    /// <paramref name="probeState"/> (which already has deterministic CardUids assigned) and reuses
+    /// caller-owned <paramref name="preStepState"/> without stack zero-initializing 17 KiB per call.
+    /// </summary>
+    internal static HotMiniRolloutResult EvaluateChoiceProbeInPlace(
+        ref CombatHotState probeState,
+        ref CombatHotState preStepState,
+        HotColdSidecar? postChoiceCold,
+        HotExecScratch probeScratch,
+        HotAction[] probeActionBuf,
+        HotChoiceSelection[] probeChoiceBuf,
+        HotRules rules,
+        in HotSearchPolicy policy,
+        in HotEvalLookup evalLookup,
+        HotEvalMode evalMode,
+        int maxTurnsAhead,
+        int parentNetPotionCostCenti = 0,
+        int parentActionCount = 0,
+        bool relaxRunEndingOngoingHp = false)
+    {
         HotColdSidecar? cold = postChoiceCold;
         Span<HotChoiceSelection> stepChoices = stackalloc HotChoiceSelection[HotLimits.MaxChoicesPerAction];
 
         int clampedTurns = Math.Clamp(maxTurnsAhead, 0, 4);
         int stepsExecuted = 0;
 
+        bool prevOmitMonsterLog = probeScratch.OmitMonsterLogOverflow;
+        probeScratch.OmitMonsterLogOverflow = rules.CanOmitMonsterLogOverflow;
         try
         {
             // Play remainder of current turn (+ EndTurn) plus clampedTurns subsequent full turns.
             int totalTurnSlots = clampedTurns + 1;
-            CombatHotState preStepState = default;
 
             for (int t = 0; t < totalTurnSlots; t++)
             {
@@ -482,6 +719,10 @@ internal sealed class HotRolloutEvaluator : IDisposable
         {
             // Evaluate best reached valid state without throwing.
         }
+        finally
+        {
+            probeScratch.OmitMonsterLogOverflow = prevOmitMonsterLog;
+        }
 
         HotFastSummary summary = HotEvaluator.ExtractStage1(in probeState, in policy);
         HotEvaluator.EvaluateState(
@@ -494,7 +735,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
             parentNetPotionCostCenti,
             parentActionCount + stepsExecuted,
             evalMode,
-            out HotEvalFeatures features);
+            out HotEvalFeatures features,
+            relaxRunEndingOngoingHp: relaxRunEndingOngoingHp);
 
         bool probeIsVictory = summary.IsVictory
             && probeState.TerminalOutcome == HotCombatOutcome.Victory
@@ -516,7 +758,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
             strategyGoalHpCredit: policy.HasAnyStrategyTargets ? summary.StrategyGoalHpCredit : 0,
             strategyGoalCount: policy.HasAnyStrategyTargets ? summary.StrategyGoalCount : 0,
             hasTheftLoss: probeTheftLost,
-            deathSaveUseCount: summary.DeathSaveUseCount);
+            deathSaveUseCount: summary.DeathSaveUseCount,
+            summaryIsVictory: summary.IsVictory);
     }
 
     private static void EvaluateCandidate(
@@ -527,9 +770,13 @@ internal sealed class HotRolloutEvaluator : IDisposable
         PackedStateArena mainStateArena,
         HotRules rules,
         in HotSearchPolicy policy,
+        ulong evalPolicyFingerprint,
+        ulong fullPolicyFingerprint,
+        HotRolloutCacheEntry[]? rolloutCache,
         in HotEvalLookup evalLookup,
         HotEvalMode evalMode,
         int horizonTurns,
+        bool relaxRunEndingOngoingHp,
         out HotRolloutCandidateResult result)
     {
         result = default;
@@ -537,6 +784,68 @@ internal sealed class HotRolloutEvaluator : IDisposable
         ref readonly HotSearchNode parent = ref nodeArena.GetRef(nodeId);
         if (parent.IsTerminal || parent.StateHandle.Length <= 0)
             return;
+
+        ushort missingForced = (ushort)(policy.ForcedPotionSlotMask & ~parent.PotionMask);
+        bool canInject = RequiresForcedPilotB(parent.PotionMask, rules, in policy);
+
+        bool canLookupCache = rolloutCache != null && horizonTurns <= 15 && (uint)evalMode <= 7u;
+        if (canLookupCache)
+        {
+            ComputeRolloutCacheKeys(in parent.Hash, evalPolicyFingerprint, canInject, out ulong keyLo, out ulong keyHi);
+            byte horizonAndMode = (byte)(0x80 | ((horizonTurns & 0xF) << 3) | ((int)evalMode & 0x7));
+            int baseIdx = ComputeRolloutCacheSet(keyLo, keyHi, horizonAndMode) << 1;
+            int netCostCenti = -1;
+
+            for (int way = 0; way < 2; way++)
+            {
+                ref readonly HotRolloutCacheEntry e = ref rolloutCache![baseIdx + way];
+                if (e.HorizonAndMode != horizonAndMode || e.KeyLo != keyLo || e.KeyHi != keyHi)
+                    continue;
+
+                if (e.EntryKind == 1)
+                {
+                    if (netCostCenti < 0)
+                    {
+                        netCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
+                            parent.PotionStrategicCost, parent.OptionalPaidPotionCount, in policy);
+                    }
+                    long adjusted = e.RolloutScore
+                        - (long)netCostCenti * HotEvaluator.GetOngoingPotionWeightPerCenti(evalMode)
+                        - (long)parent.ActionCount * 5L;
+                    result = new HotRolloutCandidateResult
+                    {
+                        RolloutScore = Math.Clamp(adjusted, -50_000_000L, 100_000_000L),
+                        RolloutRank = e.RolloutRank,
+                        Completed = true,
+                        FromCache = true,
+                    };
+                    return;
+                }
+
+                if (e.EntryKind == 2
+                    && e.FullPolicyFp == fullPolicyFingerprint
+                    && e.ActionCount == parent.ActionCount
+                    && e.PotionMask == parent.PotionMask)
+                {
+                    if (netCostCenti < 0)
+                    {
+                        netCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
+                            parent.PotionStrategicCost, parent.OptionalPaidPotionCount, in policy);
+                    }
+                    if (e.NetPotionCostCenti == netCostCenti)
+                    {
+                        result = new HotRolloutCandidateResult
+                        {
+                            RolloutScore = e.RolloutScore,
+                            RolloutRank = e.RolloutRank,
+                            Completed = true,
+                            FromCache = true,
+                        };
+                        return;
+                    }
+                }
+            }
+        }
 
         HotStatePacker.Unpack(mainStateArena.GetSpan(parent.StateHandle), ref ws.BaseState);
         if (ws.BaseState.TerminalOutcome != HotCombatOutcome.Ongoing || !HotCombatEngine.IsInProgress(in ws.BaseState))
@@ -548,6 +857,15 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
         bool parentSatisfiesHardPotions = CanPromotePotionFreeSuffix(in parent, in policy);
         bool preserveTheft = policy.TheftPolicy == SolverTheftPolicy.PreserveResources;
+        bool recordTrace = parentSatisfiesHardPotions || canInject;
+
+        int effectiveHorizon = horizonTurns;
+        int maxRolloutSteps = MaxTotalRolloutSteps;
+        if (horizonTurns > 3 && GetHighHpSteamPhase0EffectiveHp(in ws.BaseState, in policy, in evalLookup) > 120)
+        {
+            effectiveHorizon = 3;
+            maxRolloutSteps = 48;
+        }
 
         // Pilot A: Defensive / Tempo (shifts to non-lethal Thief-Kill Offense under PreserveResources)
         bool okA = RunPilotFromBase(
@@ -557,9 +875,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
             in policy,
             in evalLookup,
             evalMode,
-            horizonTurns,
+            effectiveHorizon,
             RolloutPilotKind.DefensiveTempo,
-            recordTrace: parentSatisfiesHardPotions,
+            recordTrace: recordTrace,
             ws.TraceStepsA,
             ws.TraceChoicesA,
             out long scoreA,
@@ -577,15 +895,22 @@ internal sealed class HotRolloutEvaluator : IDisposable
             out int endTurnA,
             out int traceLenA,
             out int stepsA,
-            out bool cleanWinA);
+            out bool cleanWinA,
+            out HotFastSummary summaryA,
+            out bool ongoingCleanA,
+            out long ongoingBaseScoreA,
+            maxRolloutSteps,
+            relaxRunEndingOngoingHp);
 
         // RO-02: Smart Pilot B skip when Pilot A already achieved a clean zero-loss, zero-death-save,
         // zero-theft-loss, all-strategy-targets-satisfied victory, or when no setup/power/engine/debuff/retain
         // cards exist in live piles (and neither strategy targets nor PreserveResources require Pilot B).
-        bool skipPilotB = okA
+        bool skipPilotB = !canInject && okA
             && (cleanWinA
                 || (!policy.HasAnyStrategyTargets
                     && !preserveTheft
+                    && !evalLookup.HasPaelsTears
+                    && !evalLookup.HasIceCream
                     && !HasSetupFirstRelevantCards(in ws.BaseState, rules, in evalLookup)));
 
         bool okB = false;
@@ -604,6 +929,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int endTurnB = 0;
         int traceLenB = 0;
         int stepsB = 0;
+        HotFastSummary summaryB = default;
+        bool ongoingCleanB = false;
+        long ongoingBaseScoreB = 0;
 
         if (!skipPilotB)
         {
@@ -615,9 +943,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 in policy,
                 in evalLookup,
                 evalMode,
-                horizonTurns,
+                effectiveHorizon,
                 RolloutPilotKind.SetupFirst,
-                recordTrace: parentSatisfiesHardPotions,
+                recordTrace: recordTrace,
                 ws.TraceStepsB,
                 ws.TraceChoicesB,
                 out scoreB,
@@ -635,7 +963,12 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 out endTurnB,
                 out traceLenB,
                 out stepsB,
-                out _);
+                out _,
+                out summaryB,
+                out ongoingCleanB,
+                out ongoingBaseScoreB,
+                maxRolloutSteps,
+                relaxRunEndingOngoingHp);
         }
 
         ws.WaveSteps += stepsA + stepsB;
@@ -654,8 +987,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
         }
         else
         {
-            int rankA = GetPilotOutcomeRank(preserveTheft, victoryA, defeatA, eventDefeatA, deathSavesA, theftLostA, ongoingIrrecoverableTheftA);
-            int rankB = GetPilotOutcomeRank(preserveTheft, victoryB, defeatB, eventDefeatB, deathSavesB, theftLostB, ongoingIrrecoverableTheftB);
+            ushort rankA = GetPilotOutcomeRank(preserveTheft, victoryA, defeatA, eventDefeatA, deathSavesA, theftLostA, ongoingIrrecoverableTheftA);
+            ushort rankB = GetPilotOutcomeRank(preserveTheft, victoryB, defeatB, eventDefeatB, deathSavesB, theftLostB, ongoingIrrecoverableTheftB);
             if (rankA != rankB)
                 chooseB = rankB > rankA;
             else if (victoryA && victoryB)
@@ -675,6 +1008,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int promotedStart = -1;
         int promotedCount = 0;
         bool hasPromotable = false;
+        HotRouteKey promotedUpperBoundKey = default;
 
         if (foundVictory && parentSatisfiesHardPotions)
         {
@@ -699,19 +1033,149 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 {
                     promotedCount = chosenTraceLen;
                     hasPromotable = true;
+                    ref readonly HotFastSummary winSummary = ref (promoteB ? ref summaryB : ref summaryA);
+                    promotedUpperBoundKey = BuildPromotedVictoryUpperBoundKey(
+                        in winSummary,
+                        in parent,
+                        in policy,
+                        extraPotionMask: 0,
+                        extraExplicitPotions: 0,
+                        promotedCount);
                 }
+            }
+        }
+
+        if (foundVictory && canInject)
+        {
+            int attempts = 0;
+            if ((victoryA && TryInjectForcedTrace(ws, in parent, rules, in policy, missingForced,
+                    ws.TraceStepsA, ws.TraceChoicesA, traceLenA, ref attempts, out promotedCount))
+                || (victoryB && TryInjectForcedTrace(ws, in parent, rules, in policy, missingForced,
+                    ws.TraceStepsB, ws.TraceChoicesB, traceLenB, ref attempts, out promotedCount)))
+            {
+                promotedStart = ws.SavePromotedTrace(ws.InjectedSteps, promotedCount, ws.InjectedChoices);
+                hasPromotable = promotedStart >= 0;
+            }
+        }
+
+        ushort rank = chooseB
+            ? GetPilotOutcomeRank(preserveTheft, victoryB, defeatB, eventDefeatB, deathSavesB, theftLostB, ongoingIrrecoverableTheftB)
+            : GetPilotOutcomeRank(preserveTheft, victoryA, defeatA, eventDefeatA, deathSavesA, theftLostA, ongoingIrrecoverableTheftA);
+        if (!parentSatisfiesHardPotions && foundVictory)
+        {
+            if (hasPromotable)
+            {
+                HotFastSummary injected = HotEvaluator.ExtractStage1(in ws.RolloutState, in policy);
+                int netCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
+                    parent.PotionStrategicCost, parent.OptionalPaidPotionCount, in policy);
+                HotEvaluator.EvaluateState(in ws.RolloutState, ws.InjectedCold, rules, in policy, in evalLookup,
+                    in injected, netCostCenti, parent.ActionCount + promotedCount, evalMode, out HotEvalFeatures evaluation);
+                rank = HotOutcomeRank.Get(true, false, false, injected.DeathSaveUseCount,
+                    preserveTheft && (evaluation.HasTheftEscaped || injected.ForfeitsGold || injected.OutstandingStolen > 0));
+                bestScore = evaluation.Score;
+                byte injectedExplicit = (byte)System.Numerics.BitOperations.PopCount((uint)missingForced);
+                promotedUpperBoundKey = BuildPromotedVictoryUpperBoundKey(
+                    in injected,
+                    in parent,
+                    in policy,
+                    extraPotionMask: missingForced,
+                    extraExplicitPotions: injectedExplicit,
+                    promotedCount);
+                ws.InjectedCold = null;
+            }
+            else
+            {
+                rank = parent.SearchRank(false, preserveTheft);
+                bestScore = Math.Clamp(parent.Score, -50_000_000L, 100_000_000L);
+            }
+        }
+
+        byte cacheKind = 0;
+        long cacheBaseScore = bestScore;
+        if (!foundVictory && okA && (skipPilotB || okB))
+        {
+            if (ongoingCleanA && (skipPilotB || ongoingCleanB))
+            {
+                cacheKind = 1;
+                cacheBaseScore = skipPilotB ? ongoingBaseScoreA : Math.Max(ongoingBaseScoreA, ongoingBaseScoreB);
+            }
+            else if (chooseB ? ongoingCleanB : ongoingCleanA)
+            {
+                cacheKind = 1;
+                cacheBaseScore = chooseB ? ongoingBaseScoreB : ongoingBaseScoreA;
+            }
+            else
+            {
+                cacheKind = 2;
+                cacheBaseScore = bestScore;
             }
         }
 
         result = new HotRolloutCandidateResult
         {
             RolloutScore = bestScore,
+            CacheBaseScore = cacheBaseScore,
+            RolloutRank = rank,
             OwnerWorker = workerIdx,
             PromotedStepStart = promotedStart,
             PromotedStepCount = promotedCount,
             Completed = true,
             HasPromotableVictory = hasPromotable,
+            FromCache = false,
+            ForcePilotB = canInject,
+            CacheKind = cacheKind,
+            PromotedVictoryUpperBoundKey = promotedUpperBoundKey,
         };
+    }
+
+    private static HotRouteKey BuildPromotedVictoryUpperBoundKey(
+        in HotFastSummary summary,
+        in HotSearchNode parent,
+        in HotSearchPolicy policy,
+        ushort extraPotionMask,
+        byte extraExplicitPotions,
+        int promotedCount)
+    {
+        HotNodeFlags flags = HotNodeFlags.IsTerminal | HotNodeFlags.RolloutPromoted;
+        if (summary.DeathSaveUseCount > 0) flags |= HotNodeFlags.HasDeathSave;
+        if (summary.ForfeitsGold) flags |= HotNodeFlags.ForfeitsGold;
+        if (summary.AllGrowthTargetsSatisfied) flags |= HotNodeFlags.AllGrowthTargetsSatisfied;
+        if (summary.AllRelicTargetsSatisfied) flags |= HotNodeFlags.AllRelicTargetsSatisfied;
+
+        HotSearchNode optimistic = new()
+        {
+            Score = long.MaxValue,
+            HpLost = summary.HpLost,
+            HpRecovered = summary.HpRecovered,
+            PlayerHp = summary.PlayerHp,
+            EnemyHp = summary.EnemyHpSum,
+            PlayerMaxHpDelta = (short)Math.Clamp(policy.InitialPlayerMaxHp - summary.PlayerMaxHp, short.MinValue, short.MaxValue),
+            OutstandingStolen = (short)Math.Clamp(summary.OutstandingStolen, 0, short.MaxValue),
+            GrowthHpCredit = summary.GrowthHpCredit,
+            PotionInventoryCreditHp = summary.PotionInventoryCreditHp,
+            RelicHpCredit = summary.RelicHpCredit,
+            RelicHealingHpCredit = summary.RelicHealingHpCredit,
+            RelicSatisfiedMask = summary.RelicSatisfiedMask,
+            RelicDistance = summary.RelicDistance,
+            RelicSatisfiedPriority = summary.RelicSatisfiedPriority,
+            FeedCount = summary.FeedCount,
+            PotionStrategicCost = parent.PotionStrategicCost,
+            DeathSaveHpRestored = (short)Math.Clamp(summary.DeathSaveHpRestored, 0, short.MaxValue),
+            PotionMask = (ushort)(parent.PotionMask | extraPotionMask),
+            ActionCount = (ushort)Math.Min(ushort.MaxValue, parent.ActionCount + Math.Max(1, promotedCount)),
+            GrowthRewardCount = (ushort)Math.Clamp(summary.GrowthRewardCount, 0, ushort.MaxValue),
+            Flags = flags,
+            PotionCount = (byte)Math.Min(byte.MaxValue, parent.PotionCount + extraExplicitPotions),
+            ExplicitPotionCount = (byte)Math.Min(byte.MaxValue, parent.ExplicitPotionCount + extraExplicitPotions),
+            OptionalPaidPotionCount = parent.OptionalPaidPotionCount,
+            AmbergrisCount = parent.AmbergrisCount,
+            AlchemizeCount = summary.AlchemizeCount,
+            EmptyPotionSlots = summary.EmptyPotionSlots,
+            Turn = (byte)Math.Clamp(summary.Turn, 0, byte.MaxValue),
+            DeathSaveUseCount = summary.DeathSaveUseCount,
+            Outcome = HotCombatOutcome.Victory,
+        };
+        return HotRouteQuality.Capture(in optimistic, in policy);
     }
 
     /// <summary>
@@ -722,7 +1186,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
     /// keeps Escape Victory (0 DS) strictly below Ongoing Clean so chase lines are never crushed by escape wins.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetPilotOutcomeRank(
+    private static ushort GetPilotOutcomeRank(
         bool preserveTheft,
         bool isVictory,
         bool isDefeat,
@@ -730,28 +1194,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
         byte deathSaveUseCount,
         bool theftLost,
         bool ongoingIrrecoverableTheft)
-    {
-        if (isDefeat)
-            return -1;
-        if (isEventDefeat)
-            return 0;
-
-        int ds = Math.Min((int)deathSaveUseCount, 100);
-        if (!preserveTheft)
-            return isVictory ? (2000 - ds) : (1000 - ds);
-
-        if (ds == 0)
-        {
-            if (isVictory)
-                return theftLost ? 1800 : 2000;
-            return ongoingIrrecoverableTheft ? 1700 : 1900;
-        }
-
-        int dsBase = 1600 - (ds - 1) * 10;
-        if (isVictory)
-            return theftLost ? (dsBase - 4) : dsBase;
-        return ongoingIrrecoverableTheft ? (dsBase - 6) : (dsBase - 2);
-    }
+        => HotOutcomeRank.Get(isVictory, isDefeat, isEventDefeat, deathSaveUseCount,
+            preserveTheft && (isVictory ? theftLost : ongoingIrrecoverableTheft));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsBetterVictory(
@@ -823,9 +1267,11 @@ internal sealed class HotRolloutEvaluator : IDisposable
             | HotCardRoleFlags.HasEngineOp
             | HotCardRoleFlags.HasDraw
             | HotCardRoleFlags.HasEnemyDebuff
-            | HotCardRoleFlags.AppliesWeak;
+            | HotCardRoleFlags.AppliesWeak
+            | HotCardRoleFlags.UpgradesHand;
 
         HotCardRoleFlags[]? cardRoles = evalLookup.CardRoles;
+        HotRolloutCardMeta[]? cardMeta = evalLookup.RolloutCardMeta;
         int liveLimit = Math.Min(s.DiscardStart + s.DiscardCount, s.TotalCardCount);
         for (int idx = 0; idx < liveLimit; idx++)
         {
@@ -847,29 +1293,56 @@ internal sealed class HotRolloutEvaluator : IDisposable
             {
                 return true;
             }
-            if (d.OpCount > 0)
+            if (cardMeta != null && (uint)c.CardDefId < (uint)cardMeta.Length
+                && (cardMeta[c.CardDefId].Flags & HotRolloutCardMetaFlags.HasSetupRelevantOp) != 0)
             {
-                ReadOnlySpan<HotCardEffectOp> ops = rules.GetCardOps(c.CardDefId);
-                for (int k = 0; k < ops.Length; k++)
-                {
-                    switch (ops[k].Op)
-                    {
-                        case HotCardOpKind.Draw:
-                        case HotCardOpKind.ChannelOrb:
-                        case HotCardOpKind.EvokeOrb:
-                        case HotCardOpKind.SummonOsty:
-                        case HotCardOpKind.Forge:
-                        case HotCardOpKind.ShootArrow:
-                        case HotCardOpKind.ApplyPowerSelf:
-                        case HotCardOpKind.ApplyTempStat:
-                        case HotCardOpKind.ApplyPowerTarget:
-                        case HotCardOpKind.ApplyPowerAllEnemies:
-                            return true;
-                    }
-                }
+                return true;
             }
         }
         return false;
+    }
+
+    private static int GetHighHpSteamPhase0EffectiveHp(
+        in CombatHotState s,
+        in HotSearchPolicy policy,
+        in HotEvalLookup lookup)
+    {
+        if (policy.WaterfallGiantDefId == 0)
+            return 0;
+
+        int rosterCount = s.RosterCount;
+        for (int r = 0; r < rosterCount; r++)
+        {
+            byte eSlot = s.ActiveEnemyRoster[r];
+            ref readonly HotEnemy enemy = ref s.Enemies[eSlot];
+            if ((enemy.Vital.Flags & HotCreatureFlags.Alive) == 0
+                || enemy.SteamPhase != 0
+                || enemy.MonsterDefId != policy.WaterfallGiantDefId)
+            {
+                continue;
+            }
+
+            int progressHp = HotRouteQuality.EnemyHpForProgress(in enemy, policy.WaterfallGiantDefId);
+            if (progressHp <= 80)
+                return 0;
+
+            byte ownerSlot = (byte)(3 + eSlot);
+            int poison = 0;
+            int doom = 0;
+            int powerCount = s.PowerCount;
+            for (int p = 0; p < powerCount; p++)
+            {
+                ref readonly HotPower pw = ref s.Powers[p];
+                if (pw.OwnerSlot != ownerSlot || pw.Amount <= 0)
+                    continue;
+                if (pw.PowerDefId == lookup.PoisonDefId)
+                    poison += pw.Amount;
+                else if (pw.PowerDefId == lookup.DoomDefId)
+                    doom += pw.Amount;
+            }
+            return Math.Max(0, progressHp - poison * 2 - doom);
+        }
+        return 0;
     }
 
     private static bool RunPilotFromBase(
@@ -899,14 +1372,22 @@ internal sealed class HotRolloutEvaluator : IDisposable
         out int endTurn,
         out int traceStepCount,
         out int stepsExecuted,
-        out bool isCleanPerfectVictory)
+        out bool isCleanPerfectVictory,
+        out HotFastSummary outSummary,
+        out bool isOngoingClean,
+        out long ongoingBaseScore,
+        int maxTotalSteps = MaxTotalRolloutSteps,
+        bool relaxRunEndingOngoingHp = false)
     {
-        ws.RolloutState = ws.BaseState;
+        CombatHotState.CopyLiveFrom(in ws.BaseState, ref ws.RolloutState);
         HotColdSidecar? cold = parent.Cold;
 
         stepsExecuted = 0;
         traceStepCount = 0;
         isCleanPerfectVictory = false;
+        outSummary = default;
+        isOngoingClean = false;
+        ongoingBaseScore = 0;
         int traceChoiceCount = 0;
         bool traceOverflowed = false;
 
@@ -919,7 +1400,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 {
                     break;
                 }
-                if (stepsExecuted >= MaxTotalRolloutSteps)
+                if (stepsExecuted >= maxTotalSteps)
                     break;
 
                 bool turnEnded = PlaySinglePilotTurn(
@@ -941,7 +1422,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     out int nextTraceSteps,
                     out int nextTraceChoices,
                     traceStepOffset: traceStepCount,
-                    traceChoiceOffset: traceChoiceCount);
+                    traceChoiceOffset: traceChoiceCount,
+                    maxTotalSteps: maxTotalSteps,
+                    aggressiveSteamRace: evalMode is HotEvalMode.Offense or HotEvalMode.DesperateRescue);
 
                 if (nextTraceSteps < 0)
                 {
@@ -978,11 +1461,10 @@ internal sealed class HotRolloutEvaluator : IDisposable
         }
 
         HotFastSummary summary = HotEvaluator.ExtractStage1(in ws.RolloutState, in policy);
+        outSummary = summary;
         int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
             parent.PotionStrategicCost,
             parent.OptionalPaidPotionCount,
-            summary.AlchemizeCount,
-            summary.EmptyPotionSlots,
             in policy);
 
         // Strict Victory gate (#287): NEVER treat EventDefeat / BattlewornDummyTimedOut as Victory!
@@ -1009,7 +1491,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         // static swing from EffectiveTurnBoundaryScore's [-15M, +15M] clamp):
         //   0-DS Clean Victory (Full / no-strategy):           [+5_300M, +5_400M]
         //   0-DS Clean Victory (Partial strategy progress):    [+5_100M, +5_200M]
-        //   Ordinary/LetEscape DS Victory (ds = 1..100):       [+4_900M - (ds-1)*40M ± 5M] ([+935M, +4_905M])
+        //   Death-save victory: continuous value around -250M inside its explicit outcome rank.
         //   0-DS Clean Victory (0-progress strategy, EV-04):   [+200k, +1.5M] (below healthy ongoing farming)
         //   0-DS Ongoing Clean (!escaped):                     [ -50M, +100M]
         //   0-DS Escape Victory (PreserveResources):           [-150M, -100M]
@@ -1034,7 +1516,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 endPlayerMaxHp: summary.PlayerMaxHp,
                 initialPlayerMaxHp: policy.InitialPlayerMaxHp,
                 deathSaveHpRestored: summary.DeathSaveHpRestored,
-                growthHpCredit: summary.GrowthHpCredit,
+                growthHpCredit: policy.EconomicGrowthHp(summary.GrowthHpCredit, summary.AlchemizeCount),
+                deathSaveUseCount: summary.DeathSaveUseCount,
+                potionInventoryCreditHp: summary.PotionInventoryCreditHp,
                 bossHpRelief: policy.StrategicBossHpRelief,
                 ignoreLongTermRewards: policy.IgnoreLongTermRewards,
                 relicHpCredit: summary.RelicHpCredit,
@@ -1044,53 +1528,13 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
             if (summary.DeathSaveUseCount > 0)
             {
-                int ds = Math.Min((int)summary.DeathSaveUseCount, 100);
-                bool zeroProgressUnsatisfiedStrategy = policy.HasAnyStrategyTargets
-                    && !summary.AllStrategyTargetsSatisfied
-                    && summary.StrategyGoalCount == 0
-                    && summary.StrategyGoalHpCredit == 0;
-                if (!preserveTheft && !zeroProgressUnsatisfiedStrategy)
-                {
-                    // Ordinary / LetEscape: confirmed death-save victory sits strictly below ALL 0-DS
-                    // Full/Partial victories ([+5_100M, +5_400M]) and strictly above Ongoing ([-50M, +100M]),
-                    // with 30M clear separation between consecutive ds counts (safe against 35/65 static blend).
-                    long ordBase = 4_900_000_000L - (long)(ds - 1) * 40_000_000L;
-                    long off = Math.Clamp(
-                        victoryVCenti * 390L
-                        + (long)summary.StrategyGoalCount * 25_000L
-                        - (long)ws.RolloutState.PlayerTurnNumber * 5_000L,
-                        -5_000_000L,
-                        5_000_000L);
-                    finalScore = ordBase + off;
-                }
-                else
-                {
-                    // PreserveResources (or 0-progress unsatisfied strategy win with DS): each exact
-                    // DeathSaveUseCount (1..100) occupies its own 160M stride so (ds + Escape) strictly
-                    // beats (ds + 1 + Clean) even after 35/65 EffectiveTurnBoundaryScore blend.
-                    long dsBase = -250_000_000L - (long)(ds - 1) * 160_000_000L;
-                    if (theftLost)
-                    {
-                        long off = Math.Clamp(
-                            victoryVCenti * 390L
-                            - Math.Min((long)summary.OutstandingStolen, 1_000L) * 1_000L
-                            - (summary.ForfeitsGold ? 200_000L : 0L)
-                            - (long)ws.RolloutState.PlayerTurnNumber * 5_000L,
-                            -10_000_000L,
-                            10_000_000L);
-                        finalScore = (dsBase - 80_000_000L) + off;
-                    }
-                    else
-                    {
-                        long off = Math.Clamp(
-                            victoryVCenti * 390L
-                            + (long)summary.StrategyGoalCount * 25_000L
-                            - (long)ws.RolloutState.PlayerTurnNumber * 5_000L,
-                            -10_000_000L,
-                            10_000_000L);
-                        finalScore = dsBase + off;
-                    }
-                }
+                finalScore = -250_000_000L + Math.Clamp(
+                    victoryVCenti * 390L
+                    + (long)summary.StrategyGoalCount * 25_000L
+                    - Math.Min((long)summary.OutstandingStolen, 1_000L) * 1_000L
+                    - (summary.ForfeitsGold ? 200_000L : 0L)
+                    - (long)ws.RolloutState.PlayerTurnNumber * 5_000L,
+                    -10_000_000L, 10_000_000L);
             }
             else if (theftLost)
             {
@@ -1164,16 +1608,21 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 netPotionCostCenti,
                 parent.ActionCount + stepsExecuted,
                 evalMode,
-                out HotEvalFeatures features);
+                out HotEvalFeatures features,
+                relaxRunEndingOngoingHp: relaxRunEndingOngoingHp);
             ongoingIrrecoverableTheft = preserveTheft && features.HasTheftEscaped;
             if (summary.DeathSaveUseCount == 0 && !ongoingIrrecoverableTheft)
             {
+                isOngoingClean = true;
+                ongoingBaseScore = features.Score
+                    + (long)netPotionCostCenti * HotEvaluator.GetOngoingPotionWeightPerCenti(evalMode)
+                    + (long)parent.ActionCount * 5L;
                 finalScore = Math.Clamp(features.Score, -50_000_000L, 100_000_000L);
             }
             else
             {
                 long degradedOffset = Math.Clamp(
-                    (long)(summary.PlayerHp - policy.InitialPlayerHp) * 39_000L
+                    (long)(summary.PlayerHp - summary.DeathSaveHpRestored - policy.InitialPlayerHp) * 39_000L
                     - (long)summary.EnemyHpSum * 10_000L
                     - (long)netPotionCostCenti * 390L,
                     -10_000_000L,
@@ -1202,6 +1651,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
             && summary.PlayerHp >= policy.InitialPlayerMaxHp
             && !policy.HasAnyHealOrUnknownGeneration
             && !policy.HasAlchemizeInDeck
+            && !policy.HasPotentialGrowthUpside
             && (!policy.HasAnyStrategyTargets || summary.AllStrategyTargetsSatisfied)
             && (!recordTrace || traceStepCount > 0);
 
@@ -1227,7 +1677,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
         out int outTraceSteps,
         out int outTraceChoices,
         int traceStepOffset,
-        int traceChoiceOffset)
+        int traceChoiceOffset,
+        int maxTotalSteps = MaxTotalRolloutSteps,
+        bool aggressiveSteamRace = false)
     {
         outTraceSteps = traceStepOffset;
         outTraceChoices = traceChoiceOffset;
@@ -1236,12 +1688,14 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int startTurn = state.PlayerTurnNumber;
 
         Span<ulong> blockedActionBits = stackalloc ulong[4]; // covers up to 256 legal actions
+        Span<int> handEnergyCosts = stackalloc int[32];
+        Span<int> handStarCosts = stackalloc int[32];
         Span<int> enemyHp = stackalloc int[HotLimits.MaxEnemies];
         Span<int> enemyBlock = stackalloc int[HotLimits.MaxEnemies];
         Span<int> enemyIncoming = stackalloc int[HotLimits.MaxEnemies];
         Span<byte> enemyVuln = stackalloc byte[HotLimits.MaxEnemies];
 
-        while (totalStepsExecuted < MaxTotalRolloutSteps)
+        while (totalStepsExecuted < maxTotalSteps)
         {
             if (state.TerminalOutcome != HotCombatOutcome.Ongoing || !HotCombatEngine.IsInProgress(in state))
                 return false;
@@ -1255,15 +1709,68 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 HotParallelExpander.AssignDeterministicCardUids(ref state);
             }
 
-            int actionCount = HotCombatEngine.EnumerateLegalActions(
+            int actionCount = HotCombatEngine.EnumerateLegalActionsWithCosts(
                 in state,
                 cold,
                 rules,
                 actionBuf,
+                handEnergyCosts,
+                handStarCosts,
                 includePotions: false);
 
             if (actionCount <= 0)
                 return false;
+
+            // Fast path when only EndTurn is legal (or action cap forces EndTurn): skip ComputeFastTurnContext
+            // and SelectBestPilotAction (~20-25% of all rollout steps), falling back lazily only if NeedsChoice fires.
+            if (actionCount == 1 && actionBuf[0].Kind == HotActionKind.EndTurn)
+            {
+                HotAction endAct = actionBuf[0];
+                CombatHotState.CopyLiveFrom(in state, ref preStepState);
+                HotColdSidecar? preEndCold = cold;
+                HotStepResult endRes = HotCombatEngine.Step(ref state, ref cold, rules, scratch, endAct, default);
+                if (!endRes.Executed)
+                {
+                    CombatHotState.CopyLiveFrom(in preStepState, ref state);
+                    cold = preEndCold;
+                    return false;
+                }
+                if (!endRes.NeedsChoice)
+                {
+                    if (policy.BrightestFlameEffectiveMaxHpLimit.HasValue
+                        && !policy.AllowsBrightestFlame(state.BrightestFlameMaxHpSpent))
+                    {
+                        CombatHotState.CopyLiveFrom(in preStepState, ref state);
+                        cold = preEndCold;
+                        return false;
+                    }
+                    totalStepsExecuted++;
+                    actionsThisTurn++;
+                    if (recordTrace && traceSteps != null && traceChoices != null)
+                    {
+                        if (outTraceSteps < 0 || outTraceSteps >= traceSteps.Length)
+                            outTraceSteps = -1;
+                        else
+                        {
+                            traceSteps[outTraceSteps++] = new HotRolloutTraceStep
+                            {
+                                Action = endAct,
+                                CardUid = 0,
+                                CardDefId = 0,
+                                TargetCombatId = 0,
+                                ChoiceCount = 0,
+                                ChoiceOffset = -1,
+                            };
+                        }
+                    }
+                    if (state.TerminalOutcome != HotCombatOutcome.Ongoing || !HotCombatEngine.IsInProgress(in state))
+                        return false;
+                    return true;
+                }
+                // EndTurn triggered a choice (e.g. Retain / ToolsOfTheTrade): restore and take normal path.
+                CombatHotState.CopyLiveFrom(in preStepState, ref state);
+                cold = preEndCold;
+            }
 
             ComputeFastTurnContext(
                 in state,
@@ -1314,20 +1821,35 @@ internal sealed class HotRolloutEvaluator : IDisposable
                         in evalLookup,
                         actionBuf,
                         actionCount,
+                        handEnergyCosts,
+                        handStarCosts,
                         blockedActionBits,
                         in ctx,
                         enemyHp,
                         enemyBlock,
                         enemyIncoming,
                         enemyVuln,
-                        pilot);
+                        pilot,
+                        aggressiveSteamRace);
                 }
 
                 if (chosenIdx < 0)
                     return false;
 
                 HotAction chosenAction = actionBuf[chosenIdx];
-                bool skipPreStepCopy = CanSkipPreStepCopy(in state, chosenAction, rules, in ctx);
+                ushort cardUid = 0;
+                ushort cardDefId = 0;
+                uint targetCombatId = 0;
+                if (recordTrace && policy.HasForcedDirectives && chosenAction.Kind == HotActionKind.PlayCard)
+                {
+                    HotParallelExpander.AssignDeterministicCardUids(ref state);
+                    ref readonly HotCard chosenCard = ref state.Cards[chosenAction.SlotOrHandIdx];
+                    cardUid = chosenCard.CardUid;
+                    cardDefId = chosenCard.CardDefId;
+                    if (chosenAction.TargetEnemySlot >= 0)
+                        targetCombatId = state.Enemies[chosenAction.TargetEnemySlot].Vital.CombatId;
+                }
+                bool skipPreStepCopy = CanSkipPreStepCopy(in state, chosenAction, rules, in evalLookup, in ctx);
 
                 int choiceCount = 0;
                 bool resolved;
@@ -1348,7 +1870,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 }
                 else
                 {
-                    preStepState = state;
+                    CombatHotState.CopyLiveFrom(in state, ref preStepState);
                     preStepCold = cold;
 
                     resolved = ExecuteActionWithGreedyChoices(
@@ -1357,11 +1879,12 @@ internal sealed class HotRolloutEvaluator : IDisposable
                         ref preStepState,
                         ref preStepCold,
                         rules,
-                        evalLookup.CardRoles,
+                        in evalLookup,
                         scratch,
                         chosenAction,
                         ctx.UnblockedIncoming,
                         ctx.HasRetainHand,
+                        ctx.MinSandpitTurns < int.MaxValue,
                         choiceOptBuf,
                         stepChoices,
                         out choiceCount);
@@ -1399,6 +1922,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
                             traceSteps[outTraceSteps++] = new HotRolloutTraceStep
                             {
                                 Action = chosenAction,
+                                CardUid = cardUid,
+                                CardDefId = cardDefId,
+                                TargetCombatId = targetCombatId,
                                 ChoiceCount = (byte)choiceCount,
                                 ChoiceOffset = savedChoiceOffset,
                             };
@@ -1421,7 +1947,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     return false;
 
                 // Failed to execute or resolve choices: restore pre-step state and block this action index.
-                state = preStepState;
+                CombatHotState.CopyLiveFrom(in preStepState, ref state);
                 cold = preStepCold;
                 if ((uint)chosenIdx < 256u)
                     blockedActionBits[chosenIdx >> 6] |= 1UL << (chosenIdx & 63);
@@ -1444,14 +1970,18 @@ internal sealed class HotRolloutEvaluator : IDisposable
         in CombatHotState s,
         HotAction action,
         HotRules rules,
+        in HotEvalLookup evalLookup,
         in FastTurnContext ctx)
     {
         if (action.Kind != HotActionKind.PlayCard || action.SlotOrHandIdx >= s.HandCount || ctx.HasStratagemPower)
             return false;
-        ref readonly HotCard card = ref s.Cards[action.SlotOrHandIdx];
-        if (card.CardDefId == 0 || card.CardDefId >= rules.Cards.Length)
+        ushort cardDefId = s.Cards[action.SlotOrHandIdx].CardDefId;
+        HotRolloutCardMeta[]? meta = evalLookup.RolloutCardMeta;
+        if (meta != null && (uint)cardDefId < (uint)meta.Length)
+            return (meta[cardDefId].Flags & HotRolloutCardMetaFlags.CanSkipPreStepCopyBase) != 0;
+        if (cardDefId == 0 || cardDefId >= rules.Cards.Length)
             return false;
-        HotCardDef def = rules.Cards[card.CardDefId];
+        HotCardDef def = rules.Cards[cardDefId];
         if (def.OpCount == 0
             || def.CustomHandlerId != 0
             || def.CanGenerateUnknown
@@ -1475,11 +2005,12 @@ internal sealed class HotRolloutEvaluator : IDisposable
         ref CombatHotState preStepState,
         ref HotColdSidecar? preStepCold,
         HotRules rules,
-        HotCardRoleFlags[]? cardRoles,
+        in HotEvalLookup evalLookup,
         HotExecScratch scratch,
         HotAction action,
         int unblockedIncoming,
         bool hasRetainHand,
+        bool hasActiveSandpit,
         HotChoiceSelection[] choiceOptBuf,
         Span<HotChoiceSelection> stepChoices,
         out int choiceCount)
@@ -1496,11 +2027,11 @@ internal sealed class HotRolloutEvaluator : IDisposable
             // right before choice enumeration/picking so UID tie-breaks (DOP=1 == DOP=N) and
             // recorded HotChoiceSelection UIDs match TryPromoteRolloutVictory / HotPlanMaterializer
             // bit-for-bit without paying canonicalization on non-choice steps.
-            state = preStepState;
+            CombatHotState.CopyLiveFrom(in preStepState, ref state);
             cold = preStepCold;
             HotStatePacker.CanonicalizeForPack(ref state, ref cold);
             HotParallelExpander.AssignDeterministicCardUids(ref state);
-            preStepState = state;
+            CombatHotState.CopyLiveFrom(in state, ref preStepState);
             preStepCold = cold;
 
             res = HotCombatEngine.Step(ref state, ref cold, rules, scratch, action, default);
@@ -1528,13 +2059,15 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     in state,
                     cold,
                     rules,
-                    cardRoles,
+                    in evalLookup,
                     scratch.PendingChoiceKind,
+                    scratch.PendingChoiceIntent,
                     scratch.PendingChoiceSourceCardDefId,
                     scratch.PendingChoiceMin,
                     scratch.PendingChoiceMax,
                     choiceUnblockedIncoming,
                     hasRetainHand,
+                    hasActiveSandpit,
                     choiceOptBuf,
                     optCount,
                     stepChoices[..choiceCount],
@@ -1545,7 +2078,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
             stepChoices[choiceCount++] = picked;
 
-            state = preStepState;
+            CombatHotState.CopyLiveFrom(in preStepState, ref state);
             cold = preStepCold;
             res = HotCombatEngine.Step(
                 ref state,
@@ -1564,20 +2097,22 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
     /// <summary>
     /// Fast, zero-allocation, 100% domain-agnostic deterministic choice picker inside rollouts.
-    /// Avoids re-picking the same card UID within a single action's multi-pick sequence and cleanly
-    /// terminates optional (<c>minCount == 0</c>) prompts so rollouts never stall on Scry/Discard/Exhaust/Select.
+    /// Uses explicit <see cref="HotChoiceIntent"/> to separate Discard, Exhaust, PutOnDrawTop,
+    /// Discount, Transform, and beneficial prompts while preserving full legal reachability.
     /// </summary>
-    private static bool TryPickDeterministicGreedyChoice(
+    internal static bool TryPickDeterministicGreedyChoice(
         in CombatHotState s,
         HotColdSidecar? cold,
         HotRules rules,
-        HotCardRoleFlags[]? cardRoles,
+        in HotEvalLookup evalLookup,
         HotChoiceKind pendingKind,
+        HotChoiceIntent pendingIntent,
         ushort sourceCardDefId,
         byte minCount,
         byte maxCount,
         int unblockedIncoming,
         bool hasRetainHand,
+        bool hasActiveSandpit,
         HotChoiceSelection[] optBuf,
         int optCount,
         ReadOnlySpan<HotChoiceSelection> alreadyPicked,
@@ -1604,25 +2139,48 @@ internal sealed class HotRolloutEvaluator : IDisposable
             }
         }
 
-        // RO-01: Beneficial HandCard prompts (Retain, Setup, Cost-reduce, Copy, Upgrade, Forge, Replay)
-        // classified via card + HotCardDef metadata pick highest quality rather than lowest.
-        bool isUpgradePrompt = false;
-        bool isBeneficialHandChoice = pendingKind == HotChoiceKind.HandCard
-            && ShouldPreferHighestHandChoice(sourceCardDefId, rules, minCount, out isUpgradePrompt);
+        // Classify choice direction via explicit HotChoiceIntent first, falling back to source metadata
+        // only when pendingIntent == HotChoiceIntent.Unknown.
+        // Note: HandCard + PutOnDrawTop (ThinkingAhead/Glimmer/PhotonCut) keeps preferLowestQuality=true
+        // with specialized scoring (unaffordable good cards lowest -> safe basics -> core playable cards ->
+        // curses/statuses highest +600..+750) so rollouts never throw playable SovereignBlade/Powers/Block
+        // back onto the draw pile mid-turn while still never putting curses/statuses on draw top!
+        bool isUpgradePrompt = pendingIntent == HotChoiceIntent.Upgrade;
+        bool isBeneficialHandChoice;
+        if (pendingKind == HotChoiceKind.HandCard)
+        {
+            if (pendingIntent != HotChoiceIntent.Unknown)
+            {
+                isBeneficialHandChoice = pendingIntent is
+                    HotChoiceIntent.Upgrade
+                    or HotChoiceIntent.Retain
+                    or HotChoiceIntent.Copy
+                    or HotChoiceIntent.Discount
+                    or HotChoiceIntent.MakeSly
+                    or HotChoiceIntent.AutoPlay
+                    or HotChoiceIntent.ToHand;
+            }
+            else
+            {
+                isBeneficialHandChoice = ShouldPreferHighestHandChoice(sourceCardDefId, rules, minCount, out isUpgradePrompt);
+            }
+        }
+        else
+        {
+            isBeneficialHandChoice = false;
+        }
 
         // Destructive DrawPile prompts (Charge, Cleanse, Seance) transform/exhaust draw-pile cards and
-        // MUST pick lowest quality (Curses/Statuses/Strikes) rather than best Rare/Power cards!
+        // MUST pick lowest quality (Void/Curses/Statuses/Strikes) rather than best Rare/Power cards.
         bool isDestructiveDrawChoice = pendingKind == HotChoiceKind.DrawPile
-            && ShouldPreferLowestDrawChoice(sourceCardDefId, rules);
+            && (pendingIntent is HotChoiceIntent.Exhaust or HotChoiceIntent.Transform
+                || (pendingIntent == HotChoiceIntent.Unknown && ShouldPreferLowestDrawChoice(sourceCardDefId, rules)));
 
         bool isGuardsHandChoice = pendingKind == HotChoiceKind.HandCard
             && sourceCardDefId != 0
             && sourceCardDefId < rules.Cards.Length
             && rules.Cards[sourceCardDefId].CardId == HotCustomCardId.Guards;
 
-        // RO-01: Allow optional multi-pick prompts (discard/exhaust/scry/thin/Guards) to pick multiple
-        // eligible candidates up to a sensible cap (<= 5 or maxCount) instead of breaking after 1 pick.
-        // GeneratedCard options do not deduplicate by UID, so still stop after 1 pick for optional GeneratedCard.
         int maxOptionalCap = Math.Min(5, HotLimits.MaxChoicesPerAction - 1);
         int optionalPickLimit = maxCount > 1 ? Math.Min((int)maxCount, maxOptionalCap) : maxOptionalCap;
         if (isGuardsHandChoice)
@@ -1637,25 +2195,25 @@ internal sealed class HotRolloutEvaluator : IDisposable
             return true;
         }
 
-        // HandCard selections without a beneficial source card, plus destructive DrawPile prompts
-        // (Charge, Cleanse, Seance), prefer lowest quality first; other Draw/Discard/Exhaust/Generated
-        // and beneficial HandCard prompts prefer highest quality first.
         bool preferLowestQuality = (pendingKind == HotChoiceKind.HandCard && !isBeneficialHandChoice)
             || isDestructiveDrawChoice;
 
-        // Next-turn / future-pile choices (CosmicIndifference / Headbutt / WahKi putting DiscardPile cards on Draw[0],
-        // destructive DrawPile thinning like Charge/Cleanse/Seance, and beneficial HandCard prompts) do not depend
-        // on current-turn remaining energy.
         bool isNextTurnPileChoice = isDestructiveDrawChoice
+            || (pendingKind == HotChoiceKind.DiscardPile && pendingIntent == HotChoiceIntent.PutOnDrawTop)
             || (pendingKind == HotChoiceKind.DiscardPile
                 && sourceCardDefId != 0
                 && sourceCardDefId < rules.Cards.Length
                 && rules.Cards[sourceCardDefId].CardId is HotCustomCardId.CosmicIndifference or HotCustomCardId.Headbutt or HotCustomCardId.WahKi);
 
-        // Guards transforms low-value hand cards into 0-cost 9-Block MinionSacrifice, so basic Defends
-        // remain eligible to upgrade when under attack instead of getting inflated above maxAllowedQuality.
         int evalUnblockedIncoming = isGuardsHandChoice ? 0 : unblockedIncoming;
         int evalAvailableEnergy = (isBeneficialHandChoice || isNextTurnPileChoice) ? -1 : s.Energy;
+        bool hasPlayerHex = evalLookup.HexedAfflId != 0
+            && s.ActiveHookMask != 0
+            && HasPlayerPowerPositive(in s, evalLookup.HexDefId);
+        bool hasImmediateExhaustPayoff = pendingKind == HotChoiceKind.HandCard
+            && pendingIntent is HotChoiceIntent.Exhaust or HotChoiceIntent.CurseExhaustElseDiscard
+            && HasImmediateExhaustSynergy(in s, in evalLookup, unblockedIncoming);
+        bool guardsUnderThreat = isGuardsHandChoice && unblockedIncoming > 0;
 
         int bestIdx = -1;
         int bestQuality = preferLowestQuality ? int.MaxValue : int.MinValue;
@@ -1683,12 +2241,18 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 in s,
                 cold,
                 rules,
-                cardRoles,
+                evalLookup.CardRoles,
                 opt,
                 evalUnblockedIncoming,
                 evalAvailableEnergy,
                 isUpgradePrompt,
-                hasRetainHand);
+                hasRetainHand,
+                pendingIntent,
+                hasPlayerHex,
+                evalLookup.HexedAfflId,
+                hasImmediateExhaustPayoff,
+                hasActiveSandpit,
+                guardsUnderThreat);
 
             bool better;
             if (bestIdx < 0)
@@ -1722,10 +2286,6 @@ internal sealed class HotRolloutEvaluator : IDisposable
             return false;
         }
 
-        // RO-01: For optional lowest-quality prompts (GamblingChip / Purity / optional scry & thinning),
-        // allow discarding/scrying/exhausting Basic Strikes/Defends (quality == 60) when player has
-        // non-lethal safety / spare block (affordable Defends under threat are already boosted > 75).
-        // For Guards under unblocked incoming damage, allow transforming cards <= 80 into MinionSacrifice.
         if (hasNoneOption && preferLowestQuality)
         {
             bool nonLethalSafe = unblockedIncoming == 0
@@ -1748,8 +2308,6 @@ internal sealed class HotRolloutEvaluator : IDisposable
             }
         }
 
-        // For optional non-Hand prompts, pass if best available card is negative clutter,
-        // or skip low-value optional GeneratedCard picks when hand is nearly full (>= 9) to avoid 10-card overflow.
         if (hasNoneOption && !preferLowestQuality)
         {
             if (bestQuality < 0
@@ -1762,6 +2320,50 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
         picked = optBuf[bestIdx];
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasPlayerPowerPositive(in CombatHotState s, ushort powerDefId)
+    {
+        if (powerDefId == 0)
+            return false;
+        int powerCount = s.PowerCount;
+        for (int i = 0; i < powerCount; i++)
+        {
+            ref readonly HotPower p = ref s.Powers[i];
+            if (p.OwnerSlot == 0 && p.PowerDefId == powerDefId && p.Amount > 0)
+                return true;
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasImmediateExhaustSynergy(
+        in CombatHotState s,
+        in HotEvalLookup lookup,
+        int unblockedIncoming)
+    {
+        if (lookup.HasCharonsAshes || lookup.HasForgottenSoul)
+            return true;
+        if (lookup.JossPaperStateSlot < s.RelicStateCount
+            && s.RelicStates[lookup.JossPaperStateSlot].Current == 4)
+        {
+            return true;
+        }
+        if (lookup.FeelNoPainDefId == 0 && lookup.DarkEmbraceDefId == 0)
+            return false;
+        int powerCount = s.PowerCount;
+        for (int i = 0; i < powerCount; i++)
+        {
+            ref readonly HotPower p = ref s.Powers[i];
+            if (p.OwnerSlot != 0 || p.Amount <= 0)
+                continue;
+            if (p.PowerDefId == lookup.DarkEmbraceDefId)
+                return true;
+            if (p.PowerDefId == lookup.FeelNoPainDefId && unblockedIncoming > 0)
+                return true;
+        }
+        return false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1787,7 +2389,13 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int unblockedIncoming,
         int availableEnergy,
         bool isUpgradePrompt,
-        bool hasRetainHand)
+        bool hasRetainHand,
+        HotChoiceIntent choiceIntent,
+        bool hasPlayerHex,
+        byte hexedAfflId,
+        bool hasImmediateExhaustPayoff,
+        bool hasActiveSandpit,
+        bool guardsUnderThreat)
     {
         if (opt.CardDefId == 0 || opt.CardDefId >= rules.Cards.Length)
             return 0;
@@ -1815,12 +2423,19 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     availableEnergy,
                     isUpgradePrompt,
                     cardRoles,
-                    hasRetainHand);
+                    hasRetainHand,
+                    opt.Kind,
+                    choiceIntent,
+                    hasPlayerHex,
+                    hexedAfflId,
+                    hasImmediateExhaustPayoff,
+                    hasActiveSandpit,
+                    guardsUnderThreat);
             }
         }
 
         int baseQ = ComputeCardBaseQuality(def, rules);
-        if (def.Type is not (CardType.Curse or CardType.Status))
+        if (def.Type is not (CardType.Curse or CardType.Status or CardType.Quest))
         {
             int genCost = Math.Max(0, (int)def.BaseCost);
             bool affordableNow = availableEnergy < 0 || genCost <= availableEnergy;
@@ -1876,10 +2491,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
             or HotCustomCardId.Guards
             or HotCustomCardId.Florescence
             or HotCustomCardId.TheHermit
-            or HotCustomCardId.SculptingStrike
-            or HotCustomCardId.ThinkingAhead
-            or HotCustomCardId.Glimmer
-            or HotCustomCardId.PhotonCut)
+            or HotCustomCardId.SculptingStrike)
         {
             return true;
         }
@@ -2031,8 +2643,18 @@ internal sealed class HotRolloutEvaluator : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int ComputeCardBaseQuality(HotCardDef def, HotRules rules)
     {
-        if (def.Type is CardType.Curse or CardType.Status)
-            return -400;
+        if (def.Type is CardType.Curse or CardType.Status or CardType.Quest)
+        {
+            return def.CardId switch
+            {
+                HotCustomCardId.Disintegration => -350,
+                HotCustomCardId.Amnesia => -360,
+                HotCustomCardId.MindRot => -380,
+                HotCustomCardId.WasteAway => -420,
+                HotCustomCardId.Sloth => -440,
+                _ => -400,
+            };
+        }
         if (def.IsStrikeTag || def.IsDefendTag)
             return 60;
 
@@ -2069,10 +2691,120 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int availableEnergy = -1,
         bool isUpgradePrompt = false,
         HotCardRoleFlags[]? cardRoles = null,
-        bool hasRetainHand = false)
+        bool hasRetainHand = false,
+        HotChoiceKind choiceKind = HotChoiceKind.None,
+        HotChoiceIntent choiceIntent = HotChoiceIntent.Unknown,
+        bool hasPlayerHex = false,
+        byte hexedAfflId = 0,
+        bool hasImmediateExhaustPayoff = false,
+        bool hasActiveSandpit = false,
+        bool guardsUnderThreat = false)
     {
-        if ((c.LocalKeywordsMask & HotCardKeywordMask.Unplayable) != 0)
+        bool isEthereal = (c.LocalKeywordsMask & HotCardKeywordMask.Ethereal) != 0
+            || (hasPlayerHex && hexedAfflId != 0 && c.AfflId == hexedAfflId);
+        bool isUnplayable = (c.LocalKeywordsMask & HotCardKeywordMask.Unplayable) != 0;
+
+        if (def.Type is CardType.Curse or CardType.Status or CardType.Quest)
+        {
+            if (def.CardId == HotCustomCardId.FranticEscape && hasActiveSandpit)
+                return choiceIntent == HotChoiceIntent.PutOnDrawTop ? 280 : 320;
+
+            if (choiceKind == HotChoiceKind.GeneratedCard)
+                return ComputeCardBaseQuality(def, rules);
+
+            if (choiceIntent == HotChoiceIntent.PutOnDrawTop)
+            {
+                // HandCard PutOnDrawTop uses preferLowestQuality=true (so high positive prevents putting clutter on draw top);
+                // DiscardPile PutOnDrawTop uses preferLowestQuality=false (so negative prevents picking clutter from discard).
+                if (choiceKind == HotChoiceKind.HandCard)
+                    return (isEthereal || def.CardId == HotCustomCardId.Void) ? 750 : 600;
+                return (isEthereal || def.CardId == HotCustomCardId.Void) ? -650 : -500;
+            }
+
+            bool isDestructiveIntent = choiceIntent is
+                HotChoiceIntent.Discard
+                or HotChoiceIntent.DiscardAndDraw
+                or HotChoiceIntent.Exhaust
+                or HotChoiceIntent.Transform
+                or HotChoiceIntent.MakeEthereal
+                or HotChoiceIntent.CurseExhaustElseDiscard
+                || (choiceIntent == HotChoiceIntent.Unknown && choiceKind == HotChoiceKind.HandCard);
+
+            if (!isDestructiveIntent)
+                return isUnplayable ? -450 : ComputeCardBaseQuality(def, rules);
+
+            int hazardScore = def.CardId switch
+            {
+                HotCustomCardId.BadLuck => -950,
+                HotCustomCardId.Regret => -900,
+                HotCustomCardId.Beckon => -840,
+                HotCustomCardId.Wither => -820,
+                HotCustomCardId.Toxic => -800,
+                HotCustomCardId.Enthralled => -780,
+                HotCustomCardId.Normality => -760,
+                HotCustomCardId.Infection => -740,
+                HotCustomCardId.Doubt or HotCustomCardId.Shame => -720,
+                HotCustomCardId.Burn or HotCustomCardId.Decay => -700,
+                HotCustomCardId.Debt => -660,
+                _ => 0,
+            };
+            if (hazardScore != 0)
+            {
+                if (choiceIntent == HotChoiceIntent.CurseExhaustElseDiscard && def.Type == CardType.Curse && !isEthereal)
+                    hazardScore -= 120;
+                return hazardScore;
+            }
+
+            if (isEthereal)
+            {
+                if (choiceKind == HotChoiceKind.HandCard)
+                {
+                    return choiceIntent switch
+                    {
+                        HotChoiceIntent.Discard => def.CardId == HotCustomCardId.Void ? 145 : 105,
+                        HotChoiceIntent.DiscardAndDraw => def.CardId == HotCustomCardId.Void ? 130 : 85,
+                        HotChoiceIntent.Exhaust => hasImmediateExhaustPayoff
+                            ? 72
+                            : (def.CardId == HotCustomCardId.Void ? 115 : 105),
+                        HotChoiceIntent.CurseExhaustElseDiscard => def.Type == CardType.Curse
+                            ? (hasImmediateExhaustPayoff ? 72 : 105)
+                            : (def.CardId == HotCustomCardId.Void ? 145 : 105),
+                        HotChoiceIntent.Transform => guardsUnderThreat ? 70 : 85,
+                        _ => def.CardId == HotCustomCardId.Void ? 145 : 105,
+                    };
+                }
+
+                // DrawPile Exhaust/Transform (Cleanse/Charge/Seance): Void costs -1 draw & -1 energy if drawn.
+                return def.CardId == HotCustomCardId.Void ? -750 : -300;
+            }
+
+            int clutterScore;
+            if ((c.LocalKeywordsMask & HotCardKeywordMask.Retain) != 0 && isUnplayable)
+                clutterScore = -640;
+            else if (isUnplayable || def.Type == CardType.Quest)
+                clutterScore = -500;
+            else if (def.CardId is HotCustomCardId.Debris or HotCustomCardId.SporeMind)
+                clutterScore = -420;
+            else if (def.CardId == HotCustomCardId.Slimed)
+                clutterScore = -380;
+            else
+                clutterScore = -400;
+
+            if (choiceIntent == HotChoiceIntent.CurseExhaustElseDiscard && def.Type == CardType.Curse)
+                clutterScore -= 120;
+            return clutterScore;
+        }
+
+        if (isUnplayable)
+        {
+            if (choiceKind == HotChoiceKind.HandCard && choiceIntent == HotChoiceIntent.PutOnDrawTop)
+                return 550;
+            if (def.CardId == HotCustomCardId.Tactician)
+                return choiceIntent is HotChoiceIntent.Discard or HotChoiceIntent.DiscardAndDraw or HotChoiceIntent.CurseExhaustElseDiscard ? -920 : 180;
+            if (def.CardId == HotCustomCardId.Reflex)
+                return choiceIntent is HotChoiceIntent.Discard or HotChoiceIntent.DiscardAndDraw or HotChoiceIntent.CurseExhaustElseDiscard ? -880 : 180;
             return -450;
+        }
 
         int quality = ComputeCardBaseQuality(def, rules);
         if (def.CardId == HotCustomCardId.SovereignBlade)
@@ -2113,52 +2845,78 @@ internal sealed class HotRolloutEvaluator : IDisposable
             ? 0
             : Math.Max(0, HotCombatEngine.GetEffectiveEnergyCost(in s, in c, cold, rules, isInPlayablePile: true));
 
-        if (!isCostsX && (effCost == 0 || HotCostModifiers.GetLocalEnergyCost(in c, cold) == 0))
-            quality += 30;
-
-        if (def.Type is not (CardType.Curse or CardType.Status))
+        if (choiceIntent == HotChoiceIntent.Discount)
         {
-            bool affordableNow = availableEnergy < 0 || effCost <= availableEnergy;
-
-            // RO-01: Context-aware block urgency under unblocked incoming attack so Defend (60)
-            // outranks generic 190/200 non-block picks when affordable and facing heavy threat.
-            if (unblockedIncoming > 0 && (def.GainsBlock || def.IsDefendTag) && affordableNow)
+            if (isCostsX)
             {
-                int rawBlock = def.GetBlock(c.UpgradeLevel, c.Var1Delta);
-                if (rawBlock <= 0)
-                    rawBlock = 5;
-                int usefulBlock = Math.Min(rawBlock, unblockedIncoming);
-                bool lethal = unblockedIncoming >= s.Player.CurrentHp;
-                bool heavyThreat = lethal
-                    || unblockedIncoming >= 12
-                    || (unblockedIncoming * 4 >= Math.Max(1, s.Player.CurrentHp));
-                if (lethal)
-                    quality += 220 + Math.Min(usefulBlock * 14, 180);
-                else if (heavyThreat)
-                    quality += 170 + Math.Min(usefulBlock * 10, 130);
-                else
-                    quality += 70 + Math.Min(usefulBlock * 8, 80);
+                quality -= 200;
             }
+            else
+            {
+                int starCost = Math.Max(0, HotCombatEngine.GetEffectiveStarCost(in s, in c, cold, rules, isInPlayablePile: true));
+                quality += Math.Min(effCost, 4) * 80 + Math.Min(starCost, 3) * 60;
+            }
+        }
+        else if (!isCostsX && (effCost == 0 || HotCostModifiers.GetLocalEnergyCost(in c, cold) == 0))
+        {
+            quality += 30;
+        }
 
-            bool isRetained = hasRetainHand
+        if (choiceKind == HotChoiceKind.HandCard
+            && choiceIntent == HotChoiceIntent.PutOnDrawTop
+            && !isCostsX
+            && effCost > s.Energy
+            && quality >= 120)
+        {
+            // HandCard PutOnDrawTop uses preferLowestQuality=true: prioritize putting back a strong card
+            // that cannot be afforded this turn (0..30) ahead of safe playable basics (60) and core playable cards (170..500+).
+            bool cardRetained = hasRetainHand
                 || HotCombatEngine.HasEffectiveRetainKeyword(in s, in c, rules)
                 || (c.Flags & HotCardFlags.SingleTurnRetain) != 0;
-            bool hasDraw = (cardRoles != null && (uint)def.DefId < (uint)cardRoles.Length
-                    && (cardRoles[def.DefId] & HotCardRoleFlags.HasDraw) != 0)
-                || def.CardId == HotCustomCardId.CosmicIndifference;
+            if (!cardRetained)
+                return Math.Max(0, 35 - Math.Min(effCost, 3) * 10);
+        }
 
-            if (availableEnergy >= 0 && effCost > availableEnergy && !isRetained && !hasDraw)
-            {
-                int prePenalty = quality;
-                bool urgentThreat = unblockedIncoming > 0
-                    && (unblockedIncoming >= s.Player.CurrentHp
-                        || unblockedIncoming >= 12
-                        || (unblockedIncoming * 4 >= Math.Max(1, s.Player.CurrentHp)));
-                quality -= urgentThreat ? 25 : 15;
-                int floor = (!isUpgradePrompt && prePenalty > 80) ? 85 : 10;
-                if (!isUpgradePrompt && quality < floor)
-                    quality = floor;
-            }
+        bool affordableNow = availableEnergy < 0 || effCost <= availableEnergy;
+
+        // RO-01: Context-aware block urgency under unblocked incoming attack so Defend (60)
+        // outranks generic 190/200 non-block picks when affordable and facing heavy threat.
+        if (unblockedIncoming > 0 && (def.GainsBlock || def.IsDefendTag) && affordableNow)
+        {
+            int rawBlock = def.GetBlock(c.UpgradeLevel, c.Var1Delta);
+            if (rawBlock <= 0)
+                rawBlock = 5;
+            int usefulBlock = Math.Min(rawBlock, unblockedIncoming);
+            bool lethal = unblockedIncoming >= s.Player.CurrentHp;
+            bool heavyThreat = lethal
+                || unblockedIncoming >= 12
+                || (unblockedIncoming * 4 >= Math.Max(1, s.Player.CurrentHp));
+            if (lethal)
+                quality += 220 + Math.Min(usefulBlock * 14, 180);
+            else if (heavyThreat)
+                quality += 170 + Math.Min(usefulBlock * 10, 130);
+            else
+                quality += 70 + Math.Min(usefulBlock * 8, 80);
+        }
+
+        bool isRetained = hasRetainHand
+            || HotCombatEngine.HasEffectiveRetainKeyword(in s, in c, rules)
+            || (c.Flags & HotCardFlags.SingleTurnRetain) != 0;
+        bool hasDraw = (cardRoles != null && (uint)def.DefId < (uint)cardRoles.Length
+                && (cardRoles[def.DefId] & HotCardRoleFlags.HasDraw) != 0)
+            || def.CardId == HotCustomCardId.CosmicIndifference;
+
+        if (availableEnergy >= 0 && effCost > availableEnergy && !isRetained && !hasDraw)
+        {
+            int prePenalty = quality;
+            bool urgentThreat = unblockedIncoming > 0
+                && (unblockedIncoming >= s.Player.CurrentHp
+                    || unblockedIncoming >= 12
+                    || (unblockedIncoming * 4 >= Math.Max(1, s.Player.CurrentHp)));
+            quality -= urgentThreat ? 25 : 15;
+            int floor = (!isUpgradePrompt && prePenalty > 80) ? 85 : 10;
+            if (!isUpgradePrompt && quality < floor)
+                quality = floor;
         }
 
         return quality;
@@ -2266,17 +3024,22 @@ internal sealed class HotRolloutEvaluator : IDisposable
         int playerWeak = 0;
         int playerFrail = 0;
         int playerIntangible = 0;
+        int playerBuffer = 0;
         int playerAccelerant = 0;
         int playerEndTurnBlock = 0;
+        int playerNextTurnBlock = 0;
+        int slothRemaining = int.MaxValue;
+        int minSandpitTurns = int.MaxValue;
         bool hasActiveScaling = false;
         bool hasRetainHand = lookup.HasRunicPyramid;
         bool preservesExcessBlock = false;
-        ushort stratagemDefId = rules.GetPowerDefId(HotPowerId.StratagemPower);
+        ushort stratagemDefId = lookup.StratagemDefId;
         bool hasStratagemPower = false;
 
         Span<int> enemyStr = stackalloc int[HotLimits.MaxEnemies];
         Span<byte> enemyWeak = stackalloc byte[HotLimits.MaxEnemies];
         Span<int> enemyPoison = stackalloc int[HotLimits.MaxEnemies];
+        Span<int> enemySteamEruption = stackalloc int[HotLimits.MaxEnemies];
         Span<byte> enemyHasDamageCap = stackalloc byte[HotLimits.MaxEnemies];
         Span<byte> enemyFlutter = stackalloc byte[HotLimits.MaxEnemies];
         Span<byte> enemyHasReattach = stackalloc byte[HotLimits.MaxEnemies];
@@ -2297,15 +3060,23 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 else if (defId == lookup.WeakDefId) playerWeak += p.Amount;
                 else if (defId == lookup.FrailDefId) playerFrail += p.Amount;
                 else if (defId == lookup.IntangibleDefId) playerIntangible += p.Amount;
+                else if (defId == lookup.BufferDefId) playerBuffer += p.Amount;
                 else if (defId == lookup.AccelerantDefId) playerAccelerant += p.Amount;
+                else if (defId == lookup.SlothDefId && p.Amount > 0)
+                {
+                    int rem = Math.Max(0, p.Amount - p.Aux0);
+                    if (rem < slothRemaining)
+                        slothRemaining = rem;
+                }
                 else if (defId == lookup.MetallicizeDefId || defId == lookup.PlatingDefId) playerEndTurnBlock += p.Amount;
+                else if (defId == lookup.BlockNextTurnDefId || defId == lookup.SelfFormingClayDefId || defId == lookup.ToricToughnessDefId) playerNextTurnBlock += p.Amount;
                 else if (defId == lookup.BarricadeDefId || defId == lookup.BlurDefId) preservesExcessBlock = true;
                 else if ((defId == lookup.RetainHandDefId || defId == lookup.WellLaidPlansDefId) && p.Amount > 0) hasRetainHand = true;
 
                 if (stratagemDefId != 0 && defId == stratagemDefId && p.Amount > 0)
                     hasStratagemPower = true;
 
-                if (p.Amount > 0 && defId < rules.Powers.Length && rules.Powers[defId].Type != MegaCrit.Sts2.Core.Entities.Powers.PowerType.Debuff)
+                if (!hasActiveScaling && p.Amount > 0 && defId < rules.Powers.Length && rules.Powers[defId].Type != MegaCrit.Sts2.Core.Entities.Powers.PowerType.Debuff)
                     hasActiveScaling = true;
             }
             else if (p.OwnerSlot >= 3)
@@ -2318,11 +3089,13 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 else if (defId == lookup.StrengthDefId)
                     enemyStr[eSlot] += p.Amount;
                 else if (defId == lookup.WeakDefId && p.Amount > 0)
-                    enemyWeak[eSlot] = 1;
+                    enemyWeak[eSlot] = (byte)Math.Min(255, enemyWeak[eSlot] + p.Amount);
                 else if (defId == lookup.VulnerableDefId && p.Amount > 0)
                     enemyVuln[eSlot] = 1;
                 else if (defId == lookup.PoisonDefId && p.Amount > 0)
                     enemyPoison[eSlot] += p.Amount;
+                else if (defId == lookup.SteamEruptionDefId && p.Amount > 0)
+                    enemySteamEruption[eSlot] += p.Amount;
                 else if (p.Amount > 0
                     && (defId == lookup.IntangibleDefId
                         || defId == lookup.BufferDefId
@@ -2335,6 +3108,12 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 else if (defId == lookup.FlutterDefId && p.Amount > 0)
                 {
                     enemyFlutter[eSlot] = 1;
+                }
+                else if (defId == lookup.SandpitDefId && p.Amount > 0
+                    && (s.Enemies[eSlot].Vital.Flags & HotCreatureFlags.Alive) != 0
+                    && p.Amount < minSandpitTurns)
+                {
+                    minSandpitTurns = p.Amount;
                 }
             }
         }
@@ -2353,12 +3132,18 @@ internal sealed class HotRolloutEvaluator : IDisposable
         }
 
         int totalIncoming = 0;
+        int steamDamage = 0;
+        int steamPhase1Damage = 0;
+        int escalatingSteamThreat = 0;
         int aliveCount = 0;
         int revivingCount = 0;
         ushort liveThiefMask = 0;
         ushort liveHopperFlutterMask = 0;
+        ushort steamPhase1NeedsWeakMask = 0;
+        ushort steamPhase0Mask = 0;
         int rosterCount = s.RosterCount;
 
+        ushort waterfallGiantDefId = lookup.WaterfallGiantDefId;
         for (int r = 0; r < rosterCount; r++)
         {
             byte eSlot = s.ActiveEnemyRoster[r];
@@ -2371,9 +3156,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
             }
 
             aliveCount++;
-            int hp = Math.Max(0, enemy.Vital.CurrentHp);
+            int hp = HotRouteQuality.EnemyHpForProgress(in enemy, waterfallGiantDefId);
             enemyHp[eSlot] = hp;
-            enemyBlock[eSlot] = Math.Max(0, enemy.Vital.Block);
+            enemyBlock[eSlot] = hp > 0 ? Math.Max(0, enemy.Vital.Block) : 0;
 
             int poison = enemyPoison[eSlot];
             long poisonTickDmg = 0;
@@ -2404,6 +3189,30 @@ internal sealed class HotRolloutEvaluator : IDisposable
             if ((enemy.Flags & HotEnemyFlags.SkipNextMove) != 0 || poisonLethal)
                 continue;
 
+            if (enemy.SteamPhase == 1)
+            {
+                int nextTurnSteamDmg = ScaleEnemyHitFast(
+                    enemySteamEruption[eSlot],
+                    enemyStr[eSlot],
+                    enemyWeak[eSlot] > 1,
+                    playerVuln > 1,
+                    playerIntangible > 1,
+                    in lookup);
+                steamPhase1Damage += nextTurnSteamDmg;
+                if (enemyWeak[eSlot] <= 1)
+                    steamPhase1NeedsWeakMask |= (ushort)(1 << eSlot);
+                continue;
+            }
+
+            if (enemy.SteamPhase == 0
+                && (enemySteamEruption[eSlot] > 0 || (waterfallGiantDefId != 0 && enemy.MonsterDefId == waterfallGiantDefId)))
+            {
+                steamPhase0Mask |= (ushort)(1 << eSlot);
+                int threat = enemySteamEruption[eSlot] + Math.Max(0, enemy.AiRegs[0]);
+                if (threat > escalatingSteamThreat)
+                    escalatingSteamThreat = threat;
+            }
+
             int inc = EstimateEnemyIncomingDamageFast(
                 in enemy,
                 rules,
@@ -2414,31 +3223,98 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 in lookup);
             enemyIncoming[eSlot] = inc;
             totalIncoming += inc;
+            if (enemy.SteamPhase == 2)
+                steamDamage = inc;
         }
 
-        int defense = s.Player.Block + playerEndTurnBlock + frostPassiveBlock;
+        int petDefense = 0;
         if ((s.CombatFlags & HotCombatFlags.HasWuppy) != 0 && (s.Wuppy.Flags & HotCreatureFlags.Alive) != 0)
-            defense += s.Wuppy.CurrentHp;
+            petDefense += s.Wuppy.CurrentHp;
         if ((s.CombatFlags & HotCombatFlags.HasOsty) != 0 && (s.Osty.Flags & HotCreatureFlags.Alive) != 0)
-            defense += s.Osty.CurrentHp;
+            petDefense += s.Osty.CurrentHp;
+        int defense = s.Player.Block + playerEndTurnBlock + frostPassiveBlock + petDefense;
+
+        // The locked Steam Eruption is a single hit. A remaining Buffer covers it when it is the sole attack.
+        if (playerBuffer > 0 && steamDamage == totalIncoming)
+            totalIncoming = 0;
+
+        int nextTurnSteamDefense = (preservesExcessBlock ? defense : petDefense) + playerNextTurnBlock;
+        int steamNextTurnThreat = (steamPhase1Damage > 0 && playerBuffer <= 0)
+            ? Math.Max(0, steamPhase1Damage - nextTurnSteamDefense)
+            : 0;
+
+        bool hasHighCostOrXCard = false;
+        if (lookup.HasIceCream)
+        {
+            int liveLimit = Math.Min(s.DiscardStart + s.DiscardCount, s.TotalCardCount);
+            for (int idx = 0; idx < liveLimit; idx++)
+            {
+                ref readonly HotCard c = ref s.Cards[idx];
+                if (c.CardDefId == 0 || c.CardDefId >= rules.Cards.Length)
+                    continue;
+                HotCardDef d = rules.Cards[c.CardDefId];
+                if (d.Type is CardType.Status or CardType.Curse)
+                    continue;
+                if ((c.Flags & HotCardFlags.CostsX) != 0
+                    || (c.UpgradeLevel > 0 ? d.UpgradedCost : d.BaseCost) >= 2)
+                {
+                    hasHighCostOrXCard = true;
+                    break;
+                }
+            }
+        }
 
         ctx = new FastTurnContext
         {
             UnblockedIncoming = Math.Max(0, totalIncoming - defense),
+            MinSandpitTurns = minSandpitTurns,
+            SteamNextTurnThreat = steamNextTurnThreat,
+            EscalatingSteamThreat = escalatingSteamThreat,
             PlayerStrength = playerStr,
             PlayerDexterity = playerDex,
             AliveEnemies = aliveCount,
             RevivingEnemies = revivingCount,
+            SlothPlaysRemaining = slothRemaining,
             PlayerWeak = playerWeak > 0,
             PlayerFrail = playerFrail > 0,
             HasActiveScaling = hasActiveScaling || orbCount > 0,
             HasRetainHand = hasRetainHand,
             PreservesExcessBlock = preservesExcessBlock,
             HasStratagemPower = hasStratagemPower,
+            HasHighCostOrXCardInLiveDeck = hasHighCostOrXCard,
             LiveThiefMask = liveThiefMask,
             LiveHopperFlutterMask = liveHopperFlutterMask,
+            SteamPhase1NeedsWeakMask = steamPhase1NeedsWeakMask,
+            SteamPhase0Mask = steamPhase0Mask,
             HasLiveEscapingThief = liveThiefMask != 0,
         };
+    }
+
+    private struct HandCardScoreInfo
+    {
+        public HotCardDef Def;
+        public int EnergyCost;
+        public int StarCost;
+        public HotRolloutCardMetaFlags MetaFlags;
+        public int EffectiveSetupWeight;
+        public int CardGrowthBudget;
+        public int EstBlock;
+        public TargetType EffTarget;
+        public int BaseDmg;
+        public int EstHits;
+        public int EstPerHit;
+        public int AllEnemiesDmg;
+        public int AllEnemiesKills;
+        public int AllEnemiesKilledIncoming;
+        public int EarlyReturnScore;
+        public int EffectiveX;
+        public bool HasEarlyReturn;
+        public bool IsCostsX;
+        public bool IsRetained;
+        public bool IsPureBlockCard;
+        public bool IsFatalFinisher;
+        public bool IsPlayableGrowth;
+        public bool AdvancesRelic;
     }
 
     private static int SelectBestPilotAction(
@@ -2449,13 +3325,16 @@ internal sealed class HotRolloutEvaluator : IDisposable
         in HotEvalLookup evalLookup,
         HotAction[] actionBuf,
         int actionCount,
+        ReadOnlySpan<int> handEnergyCosts,
+        ReadOnlySpan<int> handStarCosts,
         ReadOnlySpan<ulong> blockedBits,
         in FastTurnContext ctx,
         ReadOnlySpan<int> enemyHp,
         ReadOnlySpan<int> enemyBlock,
         ReadOnlySpan<int> enemyIncoming,
         ReadOnlySpan<byte> enemyVuln,
-        RolloutPilotKind pilot)
+        RolloutPilotKind pilot,
+        bool aggressiveSteamRace = false)
     {
         int bestIdx = -1;
         int bestPriority = int.MinValue;
@@ -2465,13 +3344,15 @@ internal sealed class HotRolloutEvaluator : IDisposable
         bool hasNonRetainedCardOption = false;
         if (pilot == RolloutPilotKind.SetupFirst)
         {
+            int prevCheckedHand = -1;
             for (int i = 0; i < actionCount; i++)
             {
                 if ((uint)i < 256u && (blockedBits[i >> 6] & (1UL << (i & 63))) != 0)
                     continue;
                 HotAction act = actionBuf[i];
-                if (act.Kind != HotActionKind.PlayCard || act.SlotOrHandIdx >= s.HandCount)
+                if (act.Kind != HotActionKind.PlayCard || act.SlotOrHandIdx >= s.HandCount || act.SlotOrHandIdx == prevCheckedHand)
                     continue;
+                prevCheckedHand = act.SlotOrHandIdx;
                 ref readonly HotCard hc = ref s.Cards[act.SlotOrHandIdx];
                 HotCardDef hd = rules.Cards[hc.CardDefId];
                 if (hd.Type is CardType.Status or CardType.Curse)
@@ -2488,6 +3369,107 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
         bool lethalThreat = ctx.UnblockedIncoming >= s.Player.CurrentHp;
         int missingHp = Math.Max(0, s.Player.MaxHp - s.Player.CurrentHp);
+
+        HandUpgradeContext upgradeCtx = default;
+        if (!lethalThreat && policy.HasRootUpgradeSource && evalLookup.CardRoles != null)
+        {
+            HotCardRoleFlags[] cardRoles = evalLookup.CardRoles;
+            int minUpgEnergy = int.MaxValue;
+            int minUpgStars = int.MaxValue;
+            int firstUpgradeHandIdx = -1;
+            int playableUpgradeCount = 0;
+
+            for (int i = 0; i < actionCount; i++)
+            {
+                if ((uint)i < 256u && (blockedBits[i >> 6] & (1UL << (i & 63))) != 0)
+                    continue;
+                HotAction act = actionBuf[i];
+                if (act.Kind != HotActionKind.PlayCard || act.SlotOrHandIdx >= s.HandCount)
+                    continue;
+                ref readonly HotCard hc = ref s.Cards[act.SlotOrHandIdx];
+                if ((uint)hc.CardDefId >= (uint)cardRoles.Length
+                    || (cardRoles[hc.CardDefId] & HotCardRoleFlags.UpgradesHand) == 0)
+                    continue;
+                int hIdx = act.SlotOrHandIdx;
+                int eCost = (uint)hIdx < (uint)handEnergyCosts.Length
+                    ? handEnergyCosts[hIdx]
+                    : Math.Max(0, HotCombatEngine.GetEffectiveEnergyCost(in s, in hc, cold, rules, isInPlayablePile: true));
+                int sCost = (uint)hIdx < (uint)handStarCosts.Length
+                    ? handStarCosts[hIdx]
+                    : Math.Max(0, HotCombatEngine.GetEffectiveStarCost(in s, in hc, cold, rules, isInPlayablePile: true));
+                if (eCost < minUpgEnergy || (eCost == minUpgEnergy && sCost < minUpgStars))
+                {
+                    minUpgEnergy = eCost;
+                    minUpgStars = sCost;
+                }
+                if (firstUpgradeHandIdx < 0)
+                    firstUpgradeHandIdx = act.SlotOrHandIdx;
+                playableUpgradeCount++;
+            }
+
+            if (playableUpgradeCount > 0)
+            {
+                bool hasUpgradableTarget = false;
+                for (int h = 0; h < s.HandCount; h++)
+                {
+                    if (playableUpgradeCount == 1 && h == firstUpgradeHandIdx)
+                        continue;
+                    ref readonly HotCard hc = ref s.Cards[h];
+                    if (hc.CardDefId == 0 || hc.CardDefId >= rules.Cards.Length)
+                        continue;
+                    HotCardDef hd = rules.Cards[hc.CardDefId];
+                    if (hd.Type is CardType.Status or CardType.Curse)
+                        continue;
+                    if (hc.UpgradeLevel < hd.MaxUpgradeLevel)
+                    {
+                        hasUpgradableTarget = true;
+                        break;
+                    }
+                }
+
+                bool hasAffordableDraw = false;
+                int maxHand = s.MaxHandSize > 0 ? s.MaxHandSize : 10;
+                if (ctx.SlothPlaysRemaining > 1 && s.HandCount < maxHand && (s.DrawCount + s.DiscardCount) > 0)
+                {
+                    for (int i = 0; i < actionCount; i++)
+                    {
+                        if ((uint)i < 256u && (blockedBits[i >> 6] & (1UL << (i & 63))) != 0)
+                            continue;
+                        HotAction act = actionBuf[i];
+                        if (act.Kind != HotActionKind.PlayCard || act.SlotOrHandIdx >= s.HandCount)
+                            continue;
+                        ref readonly HotCard hc = ref s.Cards[act.SlotOrHandIdx];
+                        if ((uint)hc.CardDefId >= (uint)cardRoles.Length)
+                            continue;
+                        HotCardRoleFlags rf = cardRoles[hc.CardDefId];
+                        if ((rf & HotCardRoleFlags.HasDraw) == 0
+                            || (rf & (HotCardRoleFlags.UpgradesHand | HotCardRoleFlags.HasSelfHpLoss)) != 0)
+                            continue;
+                        int dIdx = act.SlotOrHandIdx;
+                        int dEnergy = (uint)dIdx < (uint)handEnergyCosts.Length
+                            ? handEnergyCosts[dIdx]
+                            : Math.Max(0, HotCombatEngine.GetEffectiveEnergyCost(in s, in hc, cold, rules, isInPlayablePile: true));
+                        int dStars = (uint)dIdx < (uint)handStarCosts.Length
+                            ? handStarCosts[dIdx]
+                            : Math.Max(0, HotCombatEngine.GetEffectiveStarCost(in s, in hc, cold, rules, isInPlayablePile: true));
+                        if (dEnergy + minUpgEnergy <= s.Energy && dStars + minUpgStars <= s.Stars)
+                        {
+                            hasAffordableDraw = true;
+                            break;
+                        }
+                    }
+                }
+
+                upgradeCtx = new HandUpgradeContext
+                {
+                    Active = true,
+                    HasAffordableDraw = hasAffordableDraw,
+                    HasUpgradableTarget = hasUpgradableTarget,
+                    MinEnergyCost = minUpgEnergy,
+                    MinStarCost = minUpgStars,
+                };
+            }
+        }
 
         RolloutStrategyContext strat = default;
         if (policy.HasAnyStrategyTargets)
@@ -2509,6 +3491,9 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 out strat);
         }
 
+        int cachedHandIdx = -1;
+        HandCardScoreInfo cardInfo = default;
+
         for (int i = 0; i < actionCount; i++)
         {
             if ((uint)i < 256u && (blockedBits[i >> 6] & (1UL << (i & 63))) != 0)
@@ -2527,23 +3512,49 @@ internal sealed class HotRolloutEvaluator : IDisposable
             }
             else if (act.Kind == HotActionKind.PlayCard && act.SlotOrHandIdx < s.HandCount)
             {
-                prio = ScorePlayCardAction(
-                    in s,
-                    cold,
-                    rules,
-                    in policy,
-                    in evalLookup,
-                    act,
-                    in ctx,
-                    in strat,
-                    enemyHp,
-                    enemyBlock,
-                    enemyIncoming,
-                    enemyVuln,
-                    pilot,
-                    lethalThreat,
-                    missingHp,
-                    hasNonRetainedCardOption);
+                int handIdx = act.SlotOrHandIdx;
+                if (handIdx != cachedHandIdx)
+                {
+                    cachedHandIdx = handIdx;
+                    PrepareHandCardScoreInfo(
+                        in s,
+                        cold,
+                        rules,
+                        in policy,
+                        in evalLookup,
+                        handIdx,
+                        handEnergyCosts,
+                        handStarCosts,
+                        in ctx,
+                        in strat,
+                        enemyHp,
+                        enemyBlock,
+                        enemyIncoming,
+                        enemyVuln,
+                        lethalThreat,
+                        out cardInfo);
+                }
+
+                prio = cardInfo.HasEarlyReturn
+                    ? cardInfo.EarlyReturnScore
+                    : ScorePreparedPlayCardAction(
+                        in s,
+                        rules,
+                        in policy,
+                        in cardInfo,
+                        act.TargetEnemySlot,
+                        in ctx,
+                        in strat,
+                        in upgradeCtx,
+                        enemyHp,
+                        enemyBlock,
+                        enemyIncoming,
+                        enemyVuln,
+                        pilot,
+                        lethalThreat,
+                        missingHp,
+                        hasNonRetainedCardOption,
+                        aggressiveSteamRace);
             }
             else
             {
@@ -2737,12 +3748,13 @@ internal sealed class HotRolloutEvaluator : IDisposable
     private static bool HasAnyNonMinionLivingEnemy(in CombatHotState s, HotRules rules)
     {
         ushort minionDefId = rules.GetPowerDefId(HotPowerId.MinionPower);
+        ushort waterfallGiantDefId = rules.GetMonsterDefId(HotMonsterId.WaterfallGiant);
         int rosterCount = s.RosterCount;
         for (int r = 0; r < rosterCount; r++)
         {
             byte eSlot = s.ActiveEnemyRoster[r];
             ref readonly HotEnemy enemy = ref s.Enemies[eSlot];
-            if ((enemy.Vital.Flags & HotCreatureFlags.Alive) == 0 || enemy.Vital.CurrentHp <= 0)
+            if ((enemy.Vital.Flags & HotCreatureFlags.Alive) == 0 || HotRouteQuality.EnemyHpForProgress(in enemy, waterfallGiantDefId) <= 0)
                 continue;
             if (minionDefId == 0)
                 return true;
@@ -2921,146 +3933,182 @@ internal sealed class HotRolloutEvaluator : IDisposable
         return HasAnyNonMinionLivingEnemy(in s, rules);
     }
 
-    private static int ScorePlayCardAction(
+    private static void PrepareHandCardScoreInfo(
         in CombatHotState s,
         HotColdSidecar? cold,
         HotRules rules,
         in HotSearchPolicy policy,
         in HotEvalLookup evalLookup,
-        HotAction act,
+        int handIdx,
+        ReadOnlySpan<int> handEnergyCosts,
+        ReadOnlySpan<int> handStarCosts,
         in FastTurnContext ctx,
         in RolloutStrategyContext strat,
         ReadOnlySpan<int> enemyHp,
         ReadOnlySpan<int> enemyBlock,
         ReadOnlySpan<int> enemyIncoming,
         ReadOnlySpan<byte> enemyVuln,
-        RolloutPilotKind pilot,
         bool lethalThreat,
-        int missingHp,
-        bool hasNonRetainedCardOption)
+        out HandCardScoreInfo info)
     {
-        ref readonly HotCard card = ref s.Cards[act.SlotOrHandIdx];
+        info = default;
+        ref readonly HotCard card = ref s.Cards[handIdx];
         HotCardDef def = rules.Cards[card.CardDefId];
+        info.Def = def;
 
-        int energyCost = Math.Max(0, HotCombatEngine.GetEffectiveEnergyCost(in s, in card, cold, rules, isInPlayablePile: true));
-        int starCost = Math.Max(0, HotCombatEngine.GetEffectiveStarCost(in s, in card, cold, rules, isInPlayablePile: true));
+        int energyCost = (uint)handIdx < (uint)handEnergyCosts.Length
+            ? handEnergyCosts[handIdx]
+            : Math.Max(0, HotCombatEngine.GetEffectiveEnergyCost(in s, in card, cold, rules, isInPlayablePile: true));
+        int starCost = (uint)handIdx < (uint)handStarCosts.Length
+            ? handStarCosts[handIdx]
+            : Math.Max(0, HotCombatEngine.GetEffectiveStarCost(in s, in card, cold, rules, isInPlayablePile: true));
+        info.EnergyCost = energyCost;
+        info.StarCost = starCost;
+
+        bool isCostsX = (card.Flags & HotCardFlags.CostsX) != 0;
+        info.IsCostsX = isCostsX;
+        int effectiveX = 0;
+        if (isCostsX)
+        {
+            effectiveX = HotCombatEngine.ResolveCoreEnergyX(rules, (short)Math.Max(0, s.Energy));
+            if (card.UpgradeLevel > 0
+                && def.CardId is HotCustomCardId.Cascade or HotCustomCardId.Malaise or HotCustomCardId.MultiCast or HotCustomCardId.Tempest)
+            {
+                effectiveX += 1;
+            }
+            info.EffectiveX = effectiveX;
+        }
+
         bool exhausts = (card.LocalKeywordsMask & HotCardKeywordMask.Exhaust) != 0
             || (card.Flags & HotCardFlags.ExhaustOnNextPlay) != 0;
         bool isRetained = HotCombatEngine.HasEffectiveRetainKeyword(in s, in card, rules)
             || (card.Flags & HotCardFlags.SingleTurnRetain) != 0;
+        info.IsRetained = isRetained;
 
-        bool hasDraw = false;
-        bool hasEnergyOrStarGain = false;
-        bool hasEngineOp = false;
-        bool hasSelfBuff = false;
-        bool hasEnemyDebuff = false;
-        bool appliesWeak = false;
-        bool hasHeal = def.CanHealPlayer;
-        bool hasSelfHpLoss = false;
-        bool hasBlockOp = def.GainsBlock;
-        bool hasAttackOp = def.Type == CardType.Attack;
-        int effectiveSetupWeight = def.SetupWeight;
-
-        HotCardRoleFlags[]? cardRoles = evalLookup.CardRoles;
-        if (cardRoles != null && (uint)card.CardDefId < (uint)cardRoles.Length)
+        HotRolloutCardMeta[]? cardMeta = evalLookup.RolloutCardMeta;
+        HotRolloutCardMetaFlags metaFlags;
+        int effectiveSetupWeight;
+        if (cardMeta != null && (uint)card.CardDefId < (uint)cardMeta.Length)
         {
-            HotCardRoleFlags roleFlags = cardRoles[card.CardDefId];
-            hasDraw |= (roleFlags & HotCardRoleFlags.HasDraw) != 0;
-            hasEnergyOrStarGain |= (roleFlags & HotCardRoleFlags.HasEnergyOrStarGain) != 0;
-            hasEngineOp |= (roleFlags & HotCardRoleFlags.HasEngineOp) != 0;
-            hasSelfBuff |= (roleFlags & HotCardRoleFlags.HasSelfBuff) != 0;
-            hasEnemyDebuff |= (roleFlags & HotCardRoleFlags.HasEnemyDebuff) != 0;
-            appliesWeak |= (roleFlags & HotCardRoleFlags.AppliesWeak) != 0;
-            hasBlockOp |= (roleFlags & HotCardRoleFlags.HasBlock) != 0;
-            hasSelfHpLoss |= (roleFlags & HotCardRoleFlags.HasSelfHpLoss) != 0;
-            if (appliesWeak)
-                hasEnemyDebuff = true;
+            HotRolloutCardMeta m = cardMeta[card.CardDefId];
+            metaFlags = m.Flags;
+            effectiveSetupWeight = m.EffectiveSetupWeight;
         }
-
-        ReadOnlySpan<HotCardEffectOp> ops = rules.GetCardOps(card.CardDefId);
-        for (int k = 0; k < ops.Length; k++)
+        else
         {
-            switch (ops[k].Op)
+            metaFlags = HotRolloutCardMetaFlags.None;
+            if (def.CanHealPlayer) metaFlags |= HotRolloutCardMetaFlags.HasHeal;
+            if (def.GainsBlock) metaFlags |= HotRolloutCardMetaFlags.HasBlockOp;
+            if (def.Type == CardType.Attack) metaFlags |= HotRolloutCardMetaFlags.HasAttackOp;
+            HotCardRoleFlags[]? cardRoles = evalLookup.CardRoles;
+            if (cardRoles != null && (uint)card.CardDefId < (uint)cardRoles.Length)
             {
-                case HotCardOpKind.Draw:
-                    hasDraw = true;
-                    break;
-                case HotCardOpKind.GainEnergy:
-                case HotCardOpKind.GainStars:
-                    hasEnergyOrStarGain = true;
-                    break;
-                case HotCardOpKind.ChannelOrb:
-                case HotCardOpKind.EvokeOrb:
-                case HotCardOpKind.SummonOsty:
-                case HotCardOpKind.Forge:
-                case HotCardOpKind.ShootArrow:
-                    hasEngineOp = true;
-                    break;
-                case HotCardOpKind.ApplyPowerSelf:
-                {
-                    hasSelfBuff = true;
-                    ushort pDefId = (ushort)ops[k].Arg0;
-                    if (pDefId < rules.Powers.Length && rules.Powers[pDefId].SetupWeight > effectiveSetupWeight)
-                        effectiveSetupWeight = rules.Powers[pDefId].SetupWeight;
-                    break;
-                }
-                case HotCardOpKind.ApplyTempStat:
-                    hasSelfBuff = true;
-                    break;
-                case HotCardOpKind.ApplyPowerTarget:
-                case HotCardOpKind.ApplyPowerAllEnemies:
-                {
-                    hasEnemyDebuff = true;
-                    ushort pDefId = (ushort)ops[k].Arg0;
-                    if (pDefId < rules.Powers.Length && rules.Powers[pDefId].PowerId == HotPowerId.WeakPower)
-                        appliesWeak = true;
-                    break;
-                }
-                case HotCardOpKind.Heal:
-                    hasHeal = true;
-                    break;
-                case HotCardOpKind.LoseHp:
-                    hasSelfHpLoss = true;
-                    break;
-                case HotCardOpKind.GainBlock:
-                    hasBlockOp = true;
-                    break;
-                case HotCardOpKind.Attack:
-                case HotCardOpKind.AttackAll:
-                case HotCardOpKind.AttackRandom:
-                case HotCardOpKind.AttackOsty:
-                    hasAttackOp = true;
-                    break;
+                HotCardRoleFlags rf = cardRoles[card.CardDefId];
+                if ((rf & HotCardRoleFlags.HasDraw) != 0) metaFlags |= HotRolloutCardMetaFlags.HasDraw;
+                if ((rf & HotCardRoleFlags.HasEnergyOrStarGain) != 0) metaFlags |= HotRolloutCardMetaFlags.HasEnergyOrStarGain;
+                if ((rf & HotCardRoleFlags.HasEngineOp) != 0) metaFlags |= HotRolloutCardMetaFlags.HasEngineOp;
+                if ((rf & HotCardRoleFlags.HasSelfBuff) != 0) metaFlags |= HotRolloutCardMetaFlags.HasSelfBuff;
+                if ((rf & HotCardRoleFlags.HasEnemyDebuff) != 0) metaFlags |= HotRolloutCardMetaFlags.HasEnemyDebuff;
+                if ((rf & HotCardRoleFlags.AppliesWeak) != 0) metaFlags |= HotRolloutCardMetaFlags.AppliesWeak | HotRolloutCardMetaFlags.HasEnemyDebuff;
+                if ((rf & HotCardRoleFlags.HasBlock) != 0) metaFlags |= HotRolloutCardMetaFlags.HasBlockOp;
+                if ((rf & HotCardRoleFlags.HasSelfHpLoss) != 0) metaFlags |= HotRolloutCardMetaFlags.HasSelfHpLoss;
+                if ((rf & HotCardRoleFlags.UpgradesHand) != 0) metaFlags |= HotRolloutCardMetaFlags.UpgradesHand;
+                if ((rf & HotCardRoleFlags.CarryoverDefense) != 0) metaFlags |= HotRolloutCardMetaFlags.CarryoverDefense;
             }
+            effectiveSetupWeight = def.SetupWeight;
         }
+        info.MetaFlags = metaFlags;
+        info.EffectiveSetupWeight = effectiveSetupWeight;
 
-        // Avoid wasting energy on non-helpful Status/Curse cards.
-        if (def.Type is CardType.Status or CardType.Curse)
+        bool hasDraw = (metaFlags & HotRolloutCardMetaFlags.HasDraw) != 0;
+        bool hasEnergyOrStarGain = (metaFlags & HotRolloutCardMetaFlags.HasEnergyOrStarGain) != 0;
+        bool hasEngineOp = (metaFlags & HotRolloutCardMetaFlags.HasEngineOp) != 0;
+        bool hasSelfBuff = (metaFlags & HotRolloutCardMetaFlags.HasSelfBuff) != 0;
+        bool hasEnemyDebuff = (metaFlags & HotRolloutCardMetaFlags.HasEnemyDebuff) != 0;
+        bool hasHeal = (metaFlags & HotRolloutCardMetaFlags.HasHeal) != 0;
+        bool hasSelfHpLoss = (metaFlags & HotRolloutCardMetaFlags.HasSelfHpLoss) != 0;
+        bool hasBlockOp = (metaFlags & HotRolloutCardMetaFlags.HasBlockOp) != 0;
+        bool hasAttackOp = (metaFlags & HotRolloutCardMetaFlags.HasAttackOp) != 0;
+        bool upgradesHand = (metaFlags & HotRolloutCardMetaFlags.UpgradesHand) != 0;
+
+        // Score playable Status/Curse cards by real combat payoff (unlocking hand, preventing turn-end HP loss,
+        // escaping Sandpit, or cycling/exhausting Slimed/Debris/SporeMind) rather than blanket -200 refusal.
+        if (def.Type is CardType.Status or CardType.Curse or CardType.Quest)
         {
-            if (exhausts && !hasSelfHpLoss && energyCost == 0 && starCost == 0)
-                return 80;
-            if (exhausts && !hasSelfHpLoss && ctx.UnblockedIncoming == 0 && s.Energy > energyCost)
-                return 25;
-            return -200;
+            info.HasEarlyReturn = true;
+            switch (def.CardId)
+            {
+                case HotCustomCardId.Enthralled:
+                    info.EarlyReturnScore = s.HandCount > 1 && s.Energy >= energyCost ? 1_600 : -200;
+                    return;
+                case HotCustomCardId.FranticEscape:
+                    if (ctx.MinSandpitTurns <= 1)
+                        info.EarlyReturnScore = 4_000;
+                    else if (ctx.MinSandpitTurns <= 2)
+                        info.EarlyReturnScore = 2_500;
+                    else if (ctx.MinSandpitTurns < int.MaxValue)
+                        info.EarlyReturnScore = ctx.UnblockedIncoming == 0 ? 600 : 250;
+                    else
+                        info.EarlyReturnScore = -200;
+                    return;
+                case HotCustomCardId.Beckon:
+                    info.EarlyReturnScore = s.Player.CurrentHp <= evalLookup.BeckonHpLoss
+                        ? 3_500
+                        : (ctx.UnblockedIncoming == 0 ? 1_100 : 750);
+                    return;
+                case HotCustomCardId.Toxic:
+                    if (ctx.UnblockedIncoming > 0 || s.Player.Block < 5)
+                        info.EarlyReturnScore = s.Player.CurrentHp <= ctx.UnblockedIncoming + 5 ? 2_200 : 700;
+                    else
+                        info.EarlyReturnScore = 180;
+                    return;
+                case HotCustomCardId.Slimed:
+                    if (energyCost == 0 && starCost == 0)
+                        info.EarlyReturnScore = 180;
+                    else if (ctx.UnblockedIncoming == 0 || s.Energy > energyCost)
+                        info.EarlyReturnScore = 45;
+                    else
+                        info.EarlyReturnScore = -120;
+                    return;
+                default:
+                    if (exhausts && !hasSelfHpLoss && energyCost == 0 && starCost == 0)
+                        info.EarlyReturnScore = 80;
+                    else if (exhausts && !hasSelfHpLoss && ctx.UnblockedIncoming == 0)
+                        info.EarlyReturnScore = 25;
+                    else
+                        info.EarlyReturnScore = -200;
+                    return;
+            }
         }
 
         // Zero-payoff & RetainHandPower hold guards (zero heap allocation):
         if (def.CardId == HotCustomCardId.GrandFinale && s.DrawCount > 0)
-            return (ctx.HasRetainHand || isRetained) ? -120 : -20;
+        {
+            info.HasEarlyReturn = true;
+            info.EarlyReturnScore = (ctx.HasRetainHand || isRetained) ? -120 : -20;
+            return;
+        }
         if (def.CardId == HotCustomCardId.CalculatedGamble && s.HandCount <= 1)
-            return -120;
+        {
+            info.HasEarlyReturn = true;
+            info.EarlyReturnScore = -120;
+            return;
+        }
         if (def.CardId is HotCustomCardId.Nightmare or HotCustomCardId.DualWield
             && ShouldHoldOrSkipCopyCard(
                 in s,
                 cold,
                 rules,
-                act.SlotOrHandIdx,
+                handIdx,
                 attackOrPowerOnly: def.CardId == HotCustomCardId.DualWield,
                 canRetain: ctx.HasRetainHand || isRetained,
                 lethalThreat: lethalThreat))
         {
-            return -120;
+            info.HasEarlyReturn = true;
+            info.EarlyReturnScore = -120;
+            return;
         }
+
         bool isFatalFinisher = false;
         bool isPlayableGrowth = false;
         int cardGrowthBudget = -1;
@@ -3079,6 +4127,19 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 advancesRelic = CardAdvancesUnsatisfiedRelic(def.Type, exhausts, starCost, strat.UnsatisfiedRelicMask);
             }
         }
+        info.IsFatalFinisher = isFatalFinisher;
+        info.IsPlayableGrowth = isPlayableGrowth;
+        info.CardGrowthBudget = cardGrowthBudget;
+        info.AdvancesRelic = advancesRelic;
+
+        if (isCostsX && effectiveX <= 0
+            && (exhausts || ctx.HasRetainHand || isRetained || evalLookup.HasIceCream || evalLookup.HasPaelsTears || ctx.SlothPlaysRemaining <= 3)
+            && !isPlayableGrowth && !advancesRelic)
+        {
+            info.HasEarlyReturn = true;
+            info.EarlyReturnScore = -80;
+            return;
+        }
 
         bool isPureBlockCard = hasBlockOp
             && !hasAttackOp
@@ -3088,16 +4149,22 @@ internal sealed class HotRolloutEvaluator : IDisposable
             && !hasSelfBuff
             && !hasEnemyDebuff
             && !hasHeal
+            && !upgradesHand
             && def.Type != CardType.Power;
-        if ((ctx.HasRetainHand || isRetained)
+        info.IsPureBlockCard = isPureBlockCard;
+        bool holdZeroIncomingPureBlock = (ctx.HasRetainHand || isRetained) && s.HandCount <= 7;
+        bool conserveEnergyPureBlock = energyCost > 0
+            && (evalLookup.HasIceCream || (evalLookup.HasPaelsTears && s.Energy <= energyCost));
+        if ((holdZeroIncomingPureBlock || conserveEnergyPureBlock)
             && ctx.UnblockedIncoming == 0
             && !ctx.PreservesExcessBlock
             && isPureBlockCard
             && !isPlayableGrowth
-            && !advancesRelic
-            && s.HandCount <= 7)
+            && !advancesRelic)
         {
-            return -60;
+            info.HasEarlyReturn = true;
+            info.EarlyReturnScore = -60;
+            return;
         }
 
         // Estimate generic Block and Damage strictly from HotCardDef + generic combat stats.
@@ -3116,43 +4183,40 @@ internal sealed class HotRolloutEvaluator : IDisposable
             {
                 estBlock = 5;
             }
+            if (isCostsX && effectiveX > 0)
+                estBlock *= effectiveX;
         }
+        info.EstBlock = estBlock;
 
-        int estSingleDmg = 0;
-        int estTotalDmg = 0;
-        int estPerHit = 0;
-        int estHits = 1;
-        int killsCount = 0;
-        int killedIncoming = 0;
-        int targetSlot = act.TargetEnemySlot;
         TargetType effTarget = HotCombatEngine.GetEffectiveCardTargetType(in s, in card, def, rules);
+        info.EffTarget = effTarget;
+        info.EstHits = 1;
 
         if (hasAttackOp)
         {
             int baseDmg = def.GetDamage(card.UpgradeLevel, card.Var0Delta);
             int hits = def.GetHits(card.UpgradeLevel);
-            estHits = hits;
+            if (isCostsX && effectiveX > 0)
+            {
+                int hitScale = def.CardId == HotCustomCardId.HeavenlyDrill && effectiveX >= 4
+                    ? effectiveX * 2
+                    : effectiveX;
+                hits = Math.Max(1, hits) * hitScale;
+            }
+            info.BaseDmg = baseDmg;
+            info.EstHits = hits;
             if (baseDmg > 0)
             {
                 int perHit = Math.Max(0, baseDmg + ctx.PlayerStrength);
                 if (ctx.PlayerWeak)
                     perHit = (perHit * 75) / 100;
-                estPerHit = perHit;
+                info.EstPerHit = perHit;
 
-                if (effTarget == TargetType.AnyEnemy && (uint)targetSlot < HotLimits.MaxEnemies)
+                if (effTarget == TargetType.AllEnemies)
                 {
-                    int scaledHit = enemyVuln[targetSlot] != 0 ? (perHit * 150) / 100 : perHit;
-                    estSingleDmg = scaledHit * hits;
-                    estTotalDmg = estSingleDmg;
-                    int eTotal = enemyHp[targetSlot] + enemyBlock[targetSlot];
-                    if (enemyHp[targetSlot] > 0 && estSingleDmg >= eTotal)
-                    {
-                        killsCount = 1;
-                        killedIncoming = enemyIncoming[targetSlot];
-                    }
-                }
-                else if (effTarget == TargetType.AllEnemies)
-                {
+                    int totalDmg = 0;
+                    int kills = 0;
+                    int killedInc = 0;
                     int rosterCount = s.RosterCount;
                     for (int r = 0; r < rosterCount; r++)
                     {
@@ -3161,24 +4225,106 @@ internal sealed class HotRolloutEvaluator : IDisposable
                             continue;
                         int scaledHit = enemyVuln[eSlot] != 0 ? (perHit * 150) / 100 : perHit;
                         int dmg = scaledHit * hits;
-                        estTotalDmg += dmg;
+                        totalDmg += dmg;
                         if (dmg >= enemyHp[eSlot] + enemyBlock[eSlot])
                         {
-                            killsCount++;
-                            killedIncoming += enemyIncoming[eSlot];
+                            kills++;
+                            killedInc += enemyIncoming[eSlot];
                         }
                     }
-                    estSingleDmg = perHit * hits;
+                    info.AllEnemiesDmg = totalDmg;
+                    info.AllEnemiesKills = kills;
+                    info.AllEnemiesKilledIncoming = killedInc;
+                }
+            }
+        }
+    }
+
+    private static int ScorePreparedPlayCardAction(
+        in CombatHotState s,
+        HotRules rules,
+        in HotSearchPolicy policy,
+        in HandCardScoreInfo info,
+        int targetSlot,
+        in FastTurnContext ctx,
+        in RolloutStrategyContext strat,
+        in HandUpgradeContext upgradeCtx,
+        ReadOnlySpan<int> enemyHp,
+        ReadOnlySpan<int> enemyBlock,
+        ReadOnlySpan<int> enemyIncoming,
+        ReadOnlySpan<byte> enemyVuln,
+        RolloutPilotKind pilot,
+        bool lethalThreat,
+        int missingHp,
+        bool hasNonRetainedCardOption,
+        bool aggressiveSteamRace = false)
+    {
+        HotCardDef def = info.Def;
+        int energyCost = info.EnergyCost;
+        int starCost = info.StarCost;
+        bool isRetained = info.IsRetained;
+        bool isPureBlockCard = info.IsPureBlockCard;
+        HotRolloutCardMetaFlags metaFlags = info.MetaFlags;
+        int effectiveSetupWeight = info.EffectiveSetupWeight;
+
+        bool hasDraw = (metaFlags & HotRolloutCardMetaFlags.HasDraw) != 0;
+        bool hasEnergyOrStarGain = (metaFlags & HotRolloutCardMetaFlags.HasEnergyOrStarGain) != 0;
+        bool hasEngineOp = (metaFlags & HotRolloutCardMetaFlags.HasEngineOp) != 0;
+        bool hasSelfBuff = (metaFlags & HotRolloutCardMetaFlags.HasSelfBuff) != 0;
+        bool hasEnemyDebuff = (metaFlags & HotRolloutCardMetaFlags.HasEnemyDebuff) != 0;
+        bool appliesWeak = (metaFlags & HotRolloutCardMetaFlags.AppliesWeak) != 0;
+        bool hasCarryoverDefense = (metaFlags & HotRolloutCardMetaFlags.CarryoverDefense) != 0;
+        bool hasHeal = (metaFlags & HotRolloutCardMetaFlags.HasHeal) != 0;
+        bool hasSelfHpLoss = (metaFlags & HotRolloutCardMetaFlags.HasSelfHpLoss) != 0;
+        bool hasBlockOp = (metaFlags & HotRolloutCardMetaFlags.HasBlockOp) != 0;
+        bool hasAttackOp = (metaFlags & HotRolloutCardMetaFlags.HasAttackOp) != 0;
+        bool upgradesHand = (metaFlags & HotRolloutCardMetaFlags.UpgradesHand) != 0;
+        int rolloutMaxHand = s.MaxHandSize > 0 ? s.MaxHandSize : 10;
+
+        bool isFatalFinisher = info.IsFatalFinisher;
+        bool isPlayableGrowth = info.IsPlayableGrowth;
+        int cardGrowthBudget = info.CardGrowthBudget;
+        bool advancesRelic = info.AdvancesRelic;
+        int estBlock = info.EstBlock;
+        TargetType effTarget = info.EffTarget;
+
+        int estTotalDmg = 0;
+        int estPerHit = info.EstPerHit;
+        int estHits = info.EstHits;
+        int killsCount = 0;
+        int killedIncoming = 0;
+
+        if (hasAttackOp)
+        {
+            if (info.BaseDmg > 0)
+            {
+                if (effTarget == TargetType.AnyEnemy && (uint)targetSlot < HotLimits.MaxEnemies)
+                {
+                    if (enemyHp[targetSlot] > 0)
+                    {
+                        int scaledHit = enemyVuln[targetSlot] != 0 ? (estPerHit * 150) / 100 : estPerHit;
+                        estTotalDmg = scaledHit * estHits;
+                        int eTotal = enemyHp[targetSlot] + enemyBlock[targetSlot];
+                        if (estTotalDmg >= eTotal)
+                        {
+                            killsCount = 1;
+                            killedIncoming = enemyIncoming[targetSlot];
+                        }
+                    }
+                }
+                else if (effTarget == TargetType.AllEnemies)
+                {
+                    estTotalDmg = info.AllEnemiesDmg;
+                    killsCount = info.AllEnemiesKills;
+                    killedIncoming = info.AllEnemiesKilledIncoming;
                 }
                 else
                 {
-                    estSingleDmg = perHit * hits;
-                    estTotalDmg = estSingleDmg;
+                    estTotalDmg = estPerHit * estHits;
                 }
             }
             else
             {
-                estSingleDmg = 6;
                 estTotalDmg = effTarget == TargetType.AllEnemies ? 6 * Math.Max(1, ctx.AliveEnemies) : 6;
             }
         }
@@ -3258,19 +4404,38 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 prio += 650;
         }
 
-        // Free resource / draw accelerators run early so the pilot sees the full hand & energy pool.
-        if (energyCost == 0 && starCost == 0)
+        // Under SlothPower with only 1 card play left this turn, pure draw/energy accelerators yield zero immediate payoff.
+        if (ctx.SlothPlaysRemaining <= 1
+            && (hasDraw || hasEnergyOrStarGain)
+            && !hasAttackOp
+            && !hasBlockOp
+            && def.Type != CardType.Power
+            && !hasHeal
+            && !hasEngineOp
+            && !hasEnemyDebuff
+            && !hasSelfBuff
+            && !upgradesHand
+            && !isPlayableGrowth
+            && !advancesRelic)
+        {
+            return -200;
+        }
+
+        // Free resource / draw accelerators run early so the pilot sees the full hand & energy pool,
+        // unless card plays are tightly capped by SlothPower.
+        bool slothCapped = ctx.SlothPlaysRemaining <= 3;
+        if (energyCost == 0 && starCost == 0 && !(info.IsCostsX && s.Energy == 0))
         {
             if (hasEnergyOrStarGain)
-                prio += 2_400;
+                prio += (slothCapped && s.Energy >= 2) ? 150 : 2_400;
             else if (hasDraw && !hasSelfHpLoss)
-                prio += 1_800;
+                prio += slothCapped ? 300 : 1_800;
             else if (def.Type == CardType.Power)
                 prio += 2_200;
-            else
+            else if (!slothCapped)
                 prio += 250;
         }
-        else if (hasEnergyOrStarGain && energyCost <= 1)
+        else if (hasEnergyOrStarGain && energyCost <= 1 && !(slothCapped && s.Energy >= 2))
         {
             prio += 1_300;
         }
@@ -3281,6 +4446,31 @@ internal sealed class HotRolloutEvaluator : IDisposable
             prio += killsCount * 1_600;
             if (killedIncoming > 0)
                 prio += Math.Min(killedIncoming, ctx.UnblockedIncoming + 10) * (lethalThreat ? 260 : 140);
+        }
+
+        // Generic draw-before-hand-upgrade ordering: play affordable draw before hand-wide upgrade so
+        // newly drawn cards receive the upgrade too; once no affordable draw remains, play the upgrade
+        // before ordinary attacks/skills.
+        if (upgradeCtx.Active && !lethalThreat)
+        {
+            if (hasDraw
+                && ctx.SlothPlaysRemaining > 1
+                && !hasSelfHpLoss
+                && !upgradesHand
+                && s.HandCount < rolloutMaxHand
+                && (s.DrawCount + s.DiscardCount) > 0
+                && energyCost + upgradeCtx.MinEnergyCost <= s.Energy
+                && starCost + upgradeCtx.MinStarCost <= s.Stars)
+            {
+                prio += 1_000;
+            }
+            else if (upgradesHand)
+            {
+                if (upgradeCtx.HasAffordableDraw)
+                    prio -= 350;
+                else if (upgradeCtx.HasUpgradableTarget)
+                    prio += 650;
+            }
         }
 
         // Healing when wounded
@@ -3301,6 +4491,31 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     && (uint)targetSlot < HotLimits.MaxEnemies
                     && (ctx.LiveHopperFlutterMask & (1 << targetSlot)) != 0));
 
+        // SteamPhase == 1 (ABOUT_TO_BLOW_MOVE): prepare carryover defense (Blur/Barricade/BlockNextTurn/Buffer/Intangible),
+        // stacked block once excess block is preserved, and Weak (>1 turns) for next turn's EXPLODE_MOVE.
+        if (ctx.SteamNextTurnThreat > 0 && !lethalThreat)
+        {
+            bool steamLethalNextTurn = ctx.SteamNextTurnThreat >= s.Player.CurrentHp;
+            if (hasCarryoverDefense)
+                prio += steamLethalNextTurn ? 2_200 : 1_400;
+            if (ctx.PreservesExcessBlock && estBlock > 0)
+            {
+                int usefulSteamBlock = Math.Min(estBlock, ctx.SteamNextTurnThreat);
+                prio += usefulSteamBlock * (steamLethalNextTurn ? 200 : 120) + 350;
+            }
+            if (appliesWeak
+                && ctx.SteamPhase1NeedsWeakMask != 0
+                && (effTarget == TargetType.AllEnemies
+                    || (effTarget == TargetType.AnyEnemy
+                        && (uint)targetSlot < HotLimits.MaxEnemies
+                        && (ctx.SteamPhase1NeedsWeakMask & (1 << targetSlot)) != 0)))
+            {
+                prio += steamLethalNextTurn ? 1_500 : 900;
+            }
+            if (!ctx.PreservesExcessBlock && ctx.UnblockedIncoming == 0 && isPureBlockCard && !hasCarryoverDefense)
+                prio -= 80;
+        }
+
         if (pilot == RolloutPilotKind.DefensiveTempo)
         {
             // Pilot A (Defensive / Tempo): block lethal or critical (<25% MaxHp) incoming first,
@@ -3313,6 +4528,16 @@ internal sealed class HotRolloutEvaluator : IDisposable
             bool thiefRaceOffense = preserveLiveThief
                 && !lethalThreat
                 && !(ctx.UnblockedIncoming > 0 && postHitHp <= Math.Max(4, s.Player.MaxHp / 8));
+            int steamHpFloor = aggressiveSteamRace
+                ? Math.Max(5, s.Player.MaxHp / 10)
+                : Math.Max(8, s.Player.MaxHp / 5);
+            bool steamRaceOffense = !thiefRaceOffense
+                && ctx.SteamPhase0Mask != 0
+                && !lethalThreat
+                && postHitHp > steamHpFloor
+                && (aggressiveSteamRace
+                    || ctx.EscalatingSteamThreat * 2 >= s.Player.CurrentHp
+                    || postHitHp * 2 >= s.Player.MaxHp);
 
             if (ctx.UnblockedIncoming > 0)
             {
@@ -3320,6 +4545,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 {
                     if (thiefRaceOffense)
                         prio += usefulBlock * 25 + 60;
+                    else if (steamRaceOffense)
+                        prio += aggressiveSteamRace ? (usefulBlock * 35 + 80) : (usefulBlock * 55 + 140);
                     else
                         prio += usefulBlock * (lethalThreat ? 260 : criticalDanger ? 185 : 135) + 450;
                 }
@@ -3339,7 +4566,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
                             : ((uint)targetSlot < HotLimits.MaxEnemies ? enemyIncoming[targetSlot] : 0);
                         int weakMitigation = Math.Min(ctx.UnblockedIncoming, Math.Max(0, targetIncoming / 4));
                         if (weakMitigation > 0)
-                            prio += weakMitigation * (lethalThreat ? 220 : thiefRaceOffense ? 40 : 120);
+                            prio += weakMitigation * (lethalThreat ? 220 : thiefRaceOffense ? 40 : steamRaceOffense ? (aggressiveSteamRace ? 55 : 75) : 120);
                     }
                 }
             }
@@ -3354,8 +4581,13 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     prio += 180;
             }
 
-            if (estTotalDmg > 0)
-                prio += estTotalDmg * (thiefRaceOffense ? 135 : 45);
+            // Non-lethal CostsX attacks drain all remaining energy; score them by per-energy damage
+            // so they do not jump ahead of Defends, Powers, Draw, or Setup cards and strand the hand.
+            int prioDmgA = (info.IsCostsX && info.EffectiveX > 1)
+                ? estTotalDmg / info.EffectiveX
+                : estTotalDmg;
+            if (prioDmgA > 0)
+                prio += prioDmgA * (thiefRaceOffense ? 135 : steamRaceOffense ? (aggressiveSteamRace ? 145 : 115) : 45);
 
             if (thiefRaceOffense && hasAttackOp && targetsLiveThief)
             {
@@ -3384,17 +4616,24 @@ internal sealed class HotRolloutEvaluator : IDisposable
             if (hasSelfBuff)
                 prio += 280;
 
-            // Spend available energy productively when threat is covered.
-            if (ctx.UnblockedIncoming == 0 && energyCost > 0)
+            // Spend available energy productively when threat is covered (never inflate energy-draining CostsX).
+            if (ctx.UnblockedIncoming == 0 && energyCost > 0
+                && !info.IsCostsX
+                && !policy.HasIceCream
+                && !(policy.HasPaelsTears && s.Energy <= energyCost))
+            {
                 prio += energyCost * 90;
+            }
 
             // Target tie-breaker for AnyEnemy attacks: focus escaping thieves first under PreserveResources
             // (strictly gated off under lethalThreat so survival always dominates), then lowest HP & attackers.
-            if (effTarget == TargetType.AnyEnemy && (uint)targetSlot < HotLimits.MaxEnemies && enemyHp[targetSlot] > 0)
+            if (effTarget == TargetType.AnyEnemy && (uint)targetSlot < HotLimits.MaxEnemies
+                && (enemyHp[targetSlot] > 0 || (hasEnemyDebuff && enemyIncoming[targetSlot] > 0)))
             {
                 if (!lethalThreat && targetsLiveThief)
                     prio += 400;
-                prio += Math.Max(0, 200 - Math.Min(enemyHp[targetSlot], 200));
+                if (enemyHp[targetSlot] > 0)
+                    prio += Math.Max(0, 200 - Math.Min(enemyHp[targetSlot], 200));
                 if (enemyIncoming[targetSlot] > 0)
                     prio += 60;
             }
@@ -3421,10 +4660,13 @@ internal sealed class HotRolloutEvaluator : IDisposable
             if (ctx.UnblockedIncoming > 0 && usefulBlock > 0 && !lethalThreat)
                 prio += usefulBlock * 70 + 220;
 
-            if (estTotalDmg > 0)
+            int prioDmgB = (info.IsCostsX && info.EffectiveX > 1)
+                ? estTotalDmg / info.EffectiveX
+                : estTotalDmg;
+            if (prioDmgB > 0)
             {
                 bool thiefOffenseB = preserveLiveThief && !lethalThreat;
-                prio += estTotalDmg * (thiefOffenseB ? 55 : 32);
+                prio += prioDmgB * (thiefOffenseB ? 55 : 32);
                 if (thiefOffenseB && hasAttackOp && targetsLiveThief)
                 {
                     prio += 350;
@@ -3449,12 +4691,279 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     prio += Math.Max(0, 200 - Math.Min(enemyHp[targetSlot], 200));
                 }
             }
+
+            // PaelsTears energy-preservation pilot: avoid spending down to 0 energy (losing +2 next turn)
+            // on non-lethal, non-defensive, non-engine plays; Pilot A still explores full spend.
+            if (policy.HasPaelsTears
+                && energyCost > 0
+                && s.Energy - energyCost == 0
+                && !lethalThreat
+                && killsCount == 0
+                && usefulBlock == 0
+                && !(ctx.PreservesExcessBlock && estBlock > 0)
+                && def.Type != CardType.Power
+                && !hasEngineOp
+                && !hasSelfBuff
+                && !(ctx.UnblockedIncoming > 0 && appliesWeak)
+                && !hasDraw
+                && !hasEnergyOrStarGain
+                && !hasHeal
+                && !upgradesHand
+                && !isPlayableGrowth
+                && !advancesRelic)
+            {
+                prio -= 650;
+            }
+
+            // IceCream energy-banking pilot: on safe turns when live deck holds high-cost or X-cost payoffs,
+            // conserve energy instead of burning it on low-efficiency basic attacks.
+            if (policy.HasIceCream
+                && ctx.UnblockedIncoming == 0
+                && !lethalThreat
+                && s.Energy < 8
+                && ctx.HasHighCostOrXCardInLiveDeck
+                && energyCost > 0
+                && !info.IsCostsX
+                && killsCount == 0
+                && !(ctx.PreservesExcessBlock && estBlock > 0)
+                && def.Type != CardType.Power
+                && !hasEngineOp
+                && !hasSelfBuff
+                && !hasEnemyDebuff
+                && !hasDraw
+                && !hasEnergyOrStarGain
+                && !hasHeal
+                && !upgradesHand
+                && !isPlayableGrowth
+                && !advancesRelic
+                && estTotalDmg < energyCost * 8)
+            {
+                prio -= 550 * energyCost;
+            }
         }
 
         if (hasSelfHpLoss && !lethalThreat)
             prio -= 180;
 
         return prio;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool RequiresForcedPilotB(ushort parentPotionMask, HotRules rules, in HotSearchPolicy policy)
+    {
+        ushort missingForced = (ushort)(policy.ForcedPotionSlotMask & ~parentPotionMask);
+        return missingForced != 0 && CanInjectAllForcedPotions(missingForced, rules, in policy);
+    }
+
+    private static bool CanInjectAllForcedPotions(ushort missing, HotRules rules, in HotSearchPolicy policy)
+    {
+        uint slots = missing;
+        while (slots != 0)
+        {
+            int slot = System.Numerics.BitOperations.TrailingZeroCount(slots);
+            slots &= slots - 1;
+            HotCustomPotionId id = HotPotionPolicy.ResolvePotionId(rules.Potions[policy.ForcedRootPotionDefs[slot]]);
+            if (id is not (HotCustomPotionId.BlockPotion or HotCustomPotionId.LuckyTonic
+                or HotCustomPotionId.WeakPotion or HotCustomPotionId.GamblersBrew))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool TryInjectForcedTrace(
+        HotRolloutWorkspace ws, in HotSearchNode parent, HotRules rules, in HotSearchPolicy policy,
+        ushort missing, HotRolloutTraceStep[] steps, HotChoiceSelection[] choices, int stepCount,
+        ref int attempts, out int injectedCount)
+    {
+        injectedCount = 0;
+        ws.InjectedCold = null;
+        if (stepCount <= 0 || stepCount + System.Numerics.BitOperations.PopCount((uint)missing) > MaxTotalRolloutSteps)
+            return false;
+
+        for (int point = stepCount - 1; point >= 0 && attempts < MaxForcedTraceAttempts; point--)
+        {
+            int variants = 1;
+            for (int variant = 0; variant < variants && attempts < MaxForcedTraceAttempts; variant++)
+            {
+                attempts++;
+                try
+                {
+                    if (TryReplayForcedTrace(ws, in parent, rules, in policy, missing, steps, choices, stepCount,
+                            point, variant, ref variants, out injectedCount))
+                        return true;
+                }
+                catch (HotCapacityExceededException)
+                {
+                    ws.WaveCapacityDrops++;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool TryReplayForcedTrace(
+        HotRolloutWorkspace ws, in HotSearchNode parent, HotRules rules, in HotSearchPolicy policy,
+        ushort missing, HotRolloutTraceStep[] steps, HotChoiceSelection[] choices, int stepCount,
+        int point, int variant, ref int variants, out int appended)
+    {
+        appended = 0;
+        int choiceUsed = 0;
+        int actionsThisTurn = parent.ActionsThisTurn;
+        CombatHotState.CopyLiveFrom(in ws.BaseState, ref ws.RolloutState);
+        HotColdSidecar? cold = parent.Cold;
+        Span<int> targets = stackalloc int[HotLimits.MaxEnemies];
+        for (int i = 0; i < stepCount; i++)
+        {
+            ref CombatHotState state = ref ws.RolloutState;
+            if (i == point)
+            {
+                int targetCount = 0;
+                for (int e = 0; e < state.EnemyCount; e++)
+                {
+                    if (HotCombatEngine.IsValidEnemyTarget(in state, e))
+                        targets[targetCount++] = e;
+                }
+
+                long stride = 1;
+                uint slots = missing;
+                while (slots != 0)
+                {
+                    int slot = System.Numerics.BitOperations.TrailingZeroCount(slots);
+                    slots &= slots - 1;
+                    if (HotPotionPolicy.ResolvePotionId(rules.Potions[policy.ForcedRootPotionDefs[slot]]) == HotCustomPotionId.WeakPotion)
+                        stride *= Math.Max(1, targetCount);
+                }
+                variants = (int)Math.Min(MaxForcedTraceAttempts, stride);
+
+                slots = missing;
+                while (slots != 0)
+                {
+                    int slot = System.Numerics.BitOperations.TrailingZeroCount(slots);
+                    slots &= slots - 1;
+                    ushort defId = policy.ForcedRootPotionDefs[slot];
+                    if (state.Potions[slot] != defId || (state.CombatGeneratedPotionMask & (1 << slot)) != 0)
+                        return false;
+                    HotCustomPotionId id = HotPotionPolicy.ResolvePotionId(rules.Potions[defId]);
+                    int target = -1;
+                    if (id == HotCustomPotionId.WeakPotion)
+                    {
+                        if (targetCount == 0)
+                            return false;
+                        stride /= targetCount;
+                        target = targets[(int)((variant / stride) % targetCount)];
+                    }
+
+                    HotAction use = HotAction.UsePotion(slot, target);
+                    if (actionsThisTurn >= HotBeamRetention.MaxActionsPerTurn
+                        || !HotCombatEngine.CanUsePotion(in state, rules, slot, target))
+                        return false;
+
+                    HotStatePacker.CanonicalizeForPack(ref state, ref cold);
+                    HotParallelExpander.AssignDeterministicCardUids(ref state);
+                    CombatHotState.CopyLiveFrom(in state, ref ws.PreStepState);
+                    HotColdSidecar? beforeCold = cold;
+                    ws.WaveSteps++;
+                    HotStepResult used = HotCombatEngine.Step(ref state, ref cold, rules, ws.Scratch, use, default);
+                    int picked = 0;
+                    if (used.NeedsChoice)
+                    {
+                        if (id != HotCustomPotionId.GamblersBrew || ws.Scratch.PendingChoiceKind != HotChoiceKind.HandCard
+                            || ws.Scratch.PendingChoiceMin != 0 || choiceUsed >= ws.InjectedChoices.Length)
+                            return false;
+                        int optionCount = HotCombatEngine.EnumerateChoiceOptions(in state, cold, rules, ws.Scratch, ws.ChoiceOptBuf);
+                        int none = 0;
+                        while (none < optionCount && ws.ChoiceOptBuf[none].Kind != HotChoiceKind.None)
+                            none++;
+                        if (none == optionCount)
+                            return false;
+                        ws.InjectedChoices[choiceUsed] = ws.ChoiceOptBuf[none];
+                        CombatHotState.CopyLiveFrom(in ws.PreStepState, ref state);
+                        cold = beforeCold;
+                        ws.WaveSteps++;
+                        used = HotCombatEngine.Step(ref state, ref cold, rules, ws.Scratch, use,
+                            ws.InjectedChoices.AsSpan(choiceUsed, 1));
+                        picked = 1;
+                    }
+                    if (!used.Executed || used.NeedsChoice || !policy.AllowsBrightestFlame(state.BrightestFlameMaxHpSpent))
+                        return false;
+
+                    ws.InjectedSteps[appended++] = new HotRolloutTraceStep
+                    {
+                        Action = use, ChoiceOffset = choiceUsed, ChoiceCount = (byte)picked,
+                    };
+                    choiceUsed += picked;
+                    actionsThisTurn++;
+                    if (state.TerminalOutcome != HotCombatOutcome.Ongoing)
+                    {
+                        bool won = slots == 0 && state.TerminalOutcome == HotCombatOutcome.Victory
+                            && parent.ExplicitPotionCount + System.Numerics.BitOperations.PopCount((uint)missing)
+                                >= policy.MinimumRequiredPotionUses;
+                        if (won)
+                            ws.InjectedCold = cold;
+                        return won;
+                    }
+                }
+            }
+
+            HotRolloutTraceStep step = steps[i];
+            if (choiceUsed + step.ChoiceCount > ws.InjectedChoices.Length || actionsThisTurn >= HotBeamRetention.MaxActionsPerTurn)
+                return false;
+            HotStatePacker.CanonicalizeForPack(ref state, ref cold);
+            HotParallelExpander.AssignDeterministicCardUids(ref state);
+            if (!TryRebindTraceAction(in state, in step, out HotAction action))
+                return false;
+            ReadOnlySpan<HotChoiceSelection> selected = step.ChoiceCount > 0
+                ? choices.AsSpan(step.ChoiceOffset, step.ChoiceCount) : default;
+            int turn = state.PlayerTurnNumber;
+            ws.WaveSteps++;
+            HotStepResult replayed = HotCombatEngine.Step(ref state, ref cold, rules, ws.Scratch, action, selected);
+            if (!replayed.Executed || replayed.NeedsChoice || ws.Scratch.ChoiceCursor != selected.Length
+                || !policy.AllowsBrightestFlame(state.BrightestFlameMaxHpSpent))
+                return false;
+            selected.CopyTo(ws.InjectedChoices.AsSpan(choiceUsed));
+            step.Action = action;
+            step.ChoiceOffset = choiceUsed;
+            choiceUsed += step.ChoiceCount;
+            ws.InjectedSteps[appended++] = step;
+            actionsThisTurn = action.Kind == HotActionKind.EndTurn || turn != state.PlayerTurnNumber ? 0 : actionsThisTurn + 1;
+
+            if (state.TerminalOutcome != HotCombatOutcome.Ongoing)
+            {
+                bool won = i >= point && state.TerminalOutcome == HotCombatOutcome.Victory
+                    && parent.ExplicitPotionCount + System.Numerics.BitOperations.PopCount((uint)missing)
+                        >= policy.MinimumRequiredPotionUses;
+                if (won)
+                    ws.InjectedCold = cold;
+                return won;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryRebindTraceAction(in CombatHotState state, in HotRolloutTraceStep step, out HotAction action)
+    {
+        action = step.Action;
+        if (action.Kind != HotActionKind.PlayCard)
+            return true;
+
+        int hand = 0;
+        while (hand < state.HandCount
+            && (state.Cards[hand].CardUid != step.CardUid || state.Cards[hand].CardDefId != step.CardDefId))
+            hand++;
+        if (hand == state.HandCount)
+            return false;
+
+        int target = action.TargetEnemySlot;
+        if (target >= 0 && step.TargetCombatId != 0)
+        {
+            target = 0;
+            while (target < state.EnemyCount && state.Enemies[target].Vital.CombatId != step.TargetCombatId)
+                target++;
+            if (target == state.EnemyCount)
+                return false;
+        }
+        action = HotAction.PlayCard(hand, target);
+        return true;
     }
 
     private bool TryPromoteRolloutVictory(
@@ -3482,6 +4991,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
         ushort curActionCount = parentNode.ActionCount;
         byte curPotionCount = parentNode.PotionCount;
+        byte curExplicitCount = parentNode.ExplicitPotionCount;
+        ushort curPotionMask = parentNode.PotionMask;
         byte curActionsThisTurn = parentNode.ActionsThisTurn;
         int curTurn = parentNode.Turn;
 
@@ -3500,7 +5011,19 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 HotStatePacker.CanonicalizeForPack(ref _commitState, ref cold);
                 HotParallelExpander.AssignDeterministicCardUids(ref _commitState);
 
-                _commitBeforeStepState = _commitState;
+                int beforeFilledPotions = CountFilledPotions(in _commitState);
+                bool explicitUse = step.Action.Kind == HotActionKind.UsePotion;
+                if (explicitUse)
+                {
+                    int slot = step.Action.SlotOrHandIdx;
+                    ushort bit = (ushort)(1 << slot);
+                    if ((policy.ForcedPotionSlotMask & ~curPotionMask & bit) == 0
+                        || (_commitState.CombatGeneratedPotionMask & bit) != 0
+                        || _commitState.Potions[slot] != policy.ForcedRootPotionDefs[slot])
+                        return false;
+                    curExplicitCount++;
+                    curPotionMask |= bit;
+                }
                 HotStepResult res = HotCombatEngine.Step(
                     ref _commitState,
                     ref cold,
@@ -3518,8 +5041,11 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     return false;
                 }
 
-                byte autoPotionDelta = DetectAutoPotionDelta(in _commitBeforeStepState, in _commitState);
-                curPotionCount = (byte)Math.Min(byte.MaxValue, curPotionCount + autoPotionDelta);
+                int afterFilledPotions = CountFilledPotions(in _commitState);
+                byte potionDelta = beforeFilledPotions > afterFilledPotions
+                    ? (byte)(beforeFilledPotions - afterFilledPotions)
+                    : (byte)0;
+                curPotionCount = (byte)Math.Min(byte.MaxValue, curPotionCount + Math.Max(explicitUse ? 1 : 0, (int)potionDelta));
                 curActionCount = (ushort)Math.Min(ushort.MaxValue, curActionCount + 1);
 
                 bool isLast = k == stepCount - 1;
@@ -3554,8 +5080,6 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     int netPotionCostCenti = HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
                         parentNode.PotionStrategicCost,
                         parentNode.OptionalPaidPotionCount,
-                        summary.AlchemizeCount,
-                        summary.EmptyPotionSlots,
                         in policy);
 
                     HotEvaluator.EvaluateState(
@@ -3592,6 +5116,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
                         HpRecovered = summary.HpRecovered,
                         PlayerHp = summary.PlayerHp,
                         EnemyHp = summary.EnemyHpSum,
+                        EnemyDistSig = eval.EnemyDistSig,
+                        DeckStructSig = eval.DeckStructSig,
                         SetupScore = eval.SetupScore,
                         BoardInvestment = eval.BoardInvestment,
                         MaxDarkEvoke = eval.MaxDarkEvoke,
@@ -3601,7 +5127,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
                         EffectiveDefense = eval.EffectiveDefense,
                         OptionalityScore = eval.OptionalityScore,
                         OutstandingStolen = (short)Math.Clamp(summary.OutstandingStolen, 0, short.MaxValue),
-                        GrowthHpCredit = (short)Math.Clamp(summary.GrowthHpCredit, short.MinValue, short.MaxValue),
+                        GrowthHpCredit = summary.GrowthHpCredit,
+                        PotionInventoryCreditHp = summary.PotionInventoryCreditHp,
                         RelicHpCredit = summary.RelicHpCredit,
                         RelicHealingHpCredit = summary.RelicHealingHpCredit,
                         RelicSatisfiedMask = summary.RelicSatisfiedMask,
@@ -3610,14 +5137,14 @@ internal sealed class HotRolloutEvaluator : IDisposable
                         FeedCount = summary.FeedCount,
                         PotionStrategicCost = parentNode.PotionStrategicCost,
                         DeathSaveHpRestored = (short)Math.Clamp(summary.DeathSaveHpRestored, 0, short.MaxValue),
-                        PotionMask = parentNode.PotionMask,
+                        PotionMask = curPotionMask,
                         ActionCount = curActionCount,
                         GrowthRewardCount = (ushort)Math.Clamp(summary.GrowthRewardCount, 0, ushort.MaxValue),
                         Flags = flags,
                         Action = step.Action,
                         ChoiceCount = step.ChoiceCount,
                         PotionCount = curPotionCount,
-                        ExplicitPotionCount = parentNode.ExplicitPotionCount,
+                        ExplicitPotionCount = curExplicitCount,
                         OptionalPaidPotionCount = parentNode.OptionalPaidPotionCount,
                         AmbergrisCount = parentNode.AmbergrisCount,
                         AlchemizeCount = summary.AlchemizeCount,
@@ -3646,10 +5173,10 @@ internal sealed class HotRolloutEvaluator : IDisposable
                     Flags = midFlags,
                     Action = step.Action,
                     ChoiceCount = step.ChoiceCount,
-                    PotionMask = parentNode.PotionMask,
+                    PotionMask = curPotionMask,
                     PotionStrategicCost = parentNode.PotionStrategicCost,
                     PotionCount = curPotionCount,
-                    ExplicitPotionCount = parentNode.ExplicitPotionCount,
+                    ExplicitPotionCount = curExplicitCount,
                     OptionalPaidPotionCount = parentNode.OptionalPaidPotionCount,
                     AmbergrisCount = parentNode.AmbergrisCount,
                     Turn = (byte)Math.Clamp(_commitState.PlayerTurnNumber, 0, byte.MaxValue),
@@ -3707,18 +5234,16 @@ internal sealed class HotRolloutEvaluator : IDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte DetectAutoPotionDelta(in CombatHotState before, in CombatHotState after)
+    private static int CountFilledPotions(in CombatHotState s)
     {
-        int beforeFilled = 0;
-        int afterFilled = 0;
-        int slots = Math.Min((int)before.PotionSlotCount, HotLimits.MaxPotions);
+        int filled = 0;
+        int slots = Math.Min((int)s.PotionSlotCount, HotLimits.MaxPotions);
         for (int i = 0; i < slots; i++)
         {
-            if (before.Potions[i] != 0) beforeFilled++;
-            if (after.Potions[i] != 0) afterFilled++;
+            if (s.Potions[i] != 0)
+                filled++;
         }
-        int delta = beforeFilled - afterFilled;
-        return delta > 0 ? (byte)delta : (byte)0;
+        return filled;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3731,6 +5256,11 @@ internal sealed class HotRolloutEvaluator : IDisposable
         bool playerIntangible,
         in HotEvalLookup lookup)
     {
+        if (enemy.SteamPhase == 2)
+            return ScaleEnemyHitFast(enemy.AiRegs[1], enemyStrength, enemyWeak, playerVulnerable, playerIntangible, in lookup);
+        if (enemy.SteamPhase == 1)
+            return 0;
+
         if (enemy.MonsterDefId == 0 || enemy.CurrentMoveNode < 0)
             return 0;
 
@@ -3740,6 +5270,10 @@ internal sealed class HotRolloutEvaluator : IDisposable
 
         HotMonsterNode node = machine.Nodes[enemy.CurrentMoveNode];
         int total = 0;
+        int pressureBonus = enemy.AiRegs[0] != 0
+            && string.Equals(node.MoveId, "PRESSURE_GUN_MOVE", StringComparison.Ordinal)
+            ? enemy.AiRegs[0]
+            : 0;
 
         if (node.Attacks.Length > 0)
         {
@@ -3748,7 +5282,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
                 HotMonsterAttack atk = node.Attacks[i];
                 if (atk.Repeats == 0)
                     continue;
-                total += ScaleEnemyHitFast(atk.BaseDamage, enemyStrength, enemyWeak, playerVulnerable, playerIntangible, in lookup) * atk.Repeats;
+                total += ScaleEnemyHitFast(atk.BaseDamage + pressureBonus, enemyStrength, enemyWeak, playerVulnerable, playerIntangible, in lookup) * atk.Repeats;
             }
         }
         else if (node.Repeats > 0)
@@ -3760,7 +5294,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
             {
                 hits = Math.Max(1, rules.Monsters[enemy.MonsterDefId].TestSubjectBaseMultiClawCount + enemy.AiRegs[1]);
             }
-            total += ScaleEnemyHitFast(node.BaseDamage, enemyStrength, enemyWeak, playerVulnerable, playerIntangible, in lookup) * hits;
+            total += ScaleEnemyHitFast(node.BaseDamage + pressureBonus, enemyStrength, enemyWeak, playerVulnerable, playerIntangible, in lookup) * hits;
         }
 
         return total;
@@ -3787,6 +5321,34 @@ internal sealed class HotRolloutEvaluator : IDisposable
         return Math.Max(0, dmg);
     }
 
+    internal void PrepareBatch(int count)
+    {
+        int workers = _maxWorkers == 1 || count <= 2 ? 1 : Math.Min(_maxWorkers, count);
+        PrepareBatch(count, workers);
+        _workspaces[0].Prepare(2);
+    }
+
+    private void PrepareBatch(int count, int workers)
+    {
+        for (int w = 0; w < workers; w++)
+            _workspaces[w].Prepare(count);
+    }
+
+    private void EvaluateWorker(int index)
+    {
+        HotRolloutWorkspace ws = _workspaces[index];
+        long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        while (!_jobCancellation.IsCancellationRequested)
+        {
+            int i = Interlocked.Increment(ref _nextJobIndex) - 1;
+            if (i >= _jobCount)
+                break;
+            EvaluateCandidate(ws, index, _jobRoots[i], _jobNodes, _jobStates, _jobRules,
+                in _jobPolicy, _jobEvalPolicyFingerprint, _jobFullPolicyFingerprint, _rolloutCache, in _jobLookup, _jobMode, _jobHorizon, _jobRelaxRunEndingOngoingHp, out _results[i]);
+        }
+        ws.WaveAllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+    }
+
     private void EnsureResultCapacity(int required)
     {
         if (required <= _results.Length)
@@ -3795,6 +5357,7 @@ internal sealed class HotRolloutEvaluator : IDisposable
         while (next < required)
             next <<= 1;
         _results = new HotRolloutCandidateResult[next];
+        _jobRoots = new int[next];
     }
 
     public void Dispose()
@@ -3802,6 +5365,8 @@ internal sealed class HotRolloutEvaluator : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        if (_ownsWorkers)
+            _workers.Dispose();
         for (int i = 0; i < _workspaces.Length; i++)
             _workspaces[i].ResetWave();
     }

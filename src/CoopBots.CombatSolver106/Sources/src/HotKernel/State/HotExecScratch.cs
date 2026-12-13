@@ -12,6 +12,25 @@ internal enum HotChoiceKind : byte
     GeneratedCard = 5,
 }
 
+internal enum HotChoiceIntent : byte
+{
+    Unknown = 0,
+    Discard = 1,
+    DiscardAndDraw = 2,
+    Exhaust = 3,
+    PutOnDrawTop = 4,
+    Transform = 5,
+    Upgrade = 6,
+    Retain = 7,
+    Copy = 8,
+    Discount = 9,
+    MakeEthereal = 10,
+    MakeSly = 11,
+    AutoPlay = 12,
+    ToHand = 13,
+    CurseExhaustElseDiscard = 14,
+}
+
 [Flags]
 internal enum HotChoiceGroupFlags : byte
 {
@@ -63,6 +82,7 @@ internal sealed class HotExecScratch
     public int ChoiceCursor;
     public bool NeedsChoice;
     public HotChoiceKind PendingChoiceKind;
+    public HotChoiceIntent PendingChoiceIntent;
     public ushort PendingChoiceSourceCardDefId;
     public byte PendingChoiceMin;
     public byte PendingChoiceMax;
@@ -103,6 +123,10 @@ internal sealed class HotExecScratch
     // Non-null only inside WhisperingEarring's Turn-1 Vakuu auto-play loop so RequestChoice* resolves
     // deterministically via VakuuCardSelector order (first matching option) without pausing search.
     public HotRules? VakuuAutoSelectRules;
+    // Persistent worker-level opt-in (NOT cleared by BeginAction): when true (only when HotRules.CanOmitMonsterLogOverflow
+    // proves RecentMoves[8] + EverUsedMovesMask is a 100% exact sufficient statistic for every monster machine),
+    // skips COW heap allocation of HotColdSidecar.MonsterLogs past turn 8 during search & rollouts.
+    public bool OmitMonsterLogOverflow;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BeginChoiceGroup(HotChoiceGroupFlags flags = HotChoiceGroupFlags.None)
@@ -127,6 +151,7 @@ internal sealed class HotExecScratch
         ChoiceCursor = 0;
         NeedsChoice = false;
         PendingChoiceKind = HotChoiceKind.None;
+        PendingChoiceIntent = HotChoiceIntent.Unknown;
         PendingChoiceSourceCardDefId = 0;
         PendingChoiceMin = 0;
         PendingChoiceMax = 0;

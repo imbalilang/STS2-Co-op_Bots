@@ -758,7 +758,7 @@ internal static class HotRelics
                     {
                         HotCombatEngine.SetPendingGeneratedChoiceOptions(options[..rolled]);
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.None);
-                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                             return;
                         scratch.EndChoiceGroup();
                         HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
@@ -1145,10 +1145,14 @@ internal static class HotRelics
                 break;
 
             case HotRelicId.ConductorsBaton:
-                if (hasState && s.RelicStates[stateSlot].Current == 0 && HotFoolTarot.CountMelodies(in s) >= 3)
+                if (hasState && HotCombatEngine.IsInProgress(in s) && args.AllMelodiesCompletion >= 0)
                 {
-                    s.RelicStates[stateSlot].Current = 1;
-                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.ConductorsBatonPower, 1);
+                    int completionBit = HotFoolState.GetMelodyCompletionBit(args.AllMelodiesCompletion);
+                    if ((s.RelicStates[stateSlot].Current & completionBit) == 0)
+                    {
+                        s.RelicStates[stateSlot].Current |= completionBit;
+                        HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.ConductorsBatonPower, 1);
+                    }
                 }
                 break;
 
@@ -2305,6 +2309,11 @@ internal static class HotRelics
                 }
                 break;
 
+            case HotRelicId.BoomingConch:
+                if (rules.IsEliteEncounter && s.PlayerTurnNumber <= 1)
+                    HotCombatEngine.GainEnergy(ref s, rules, 1);
+                break;
+
             case HotRelicId.BigHat:
                 if (s.PlayerTurnNumber <= 1 && rules.UnlockedCharacterCardPool.Length > 0)
                 {
@@ -2375,7 +2384,7 @@ internal static class HotRelics
                     {
                         HotCombatEngine.SetPendingGeneratedChoiceOptions(options[..rolled]);
                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.None);
-                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                             return;
                         scratch.EndChoiceGroup();
                         HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);
@@ -2435,12 +2444,15 @@ internal static class HotRelics
                     int maxPicks = Math.Min((int)s.HandCount, HotLimits.MaxChoicesPerAction);
                     Span<ushort> pickedUids = stackalloc ushort[HotLimits.MaxChoicesPerAction];
                     int pickedCount = 0;
-                    scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick);
+                    HotChoiceGroupFlags groupFlags = HotCombatEngine.HasOrderSensitiveMultiDiscardInHand(in s, maxPicks)
+                        ? HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick
+                        : HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick;
+                    scratch.BeginChoiceGroup(groupFlags);
                     for (int pick = 0; pick < maxPicks; pick++)
                     {
                         if (pickedCount >= s.HandCount || HotCombatEngine.IsOverOrEnding(in s))
                             break;
-                        if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                        if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.DiscardAndDraw))
                             return;
                         if (sel.Kind == HotChoiceKind.None || sel.CardUidOrIndex == 0)
                             break;
@@ -2562,7 +2574,7 @@ internal static class HotRelics
                 if (s.HandCount > 0)
                 {
                     scratch.BeginChoiceGroup(HotChoiceGroupFlags.None);
-                    if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                    if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel, intent: HotChoiceIntent.Exhaust))
                         return;
                     scratch.EndChoiceGroup();
                     HotCombatEngine.FlushDeferredPlayerSideTurnStartIfInSetup(ref s, ref cold, rules, scratch);

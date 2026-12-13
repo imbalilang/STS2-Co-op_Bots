@@ -199,7 +199,10 @@ class CommunityPipelineTests(unittest.TestCase):
         self.write(evidence / "final-source-audit.py", "synthetic")
         self.write(evidence / "gate-inputs-config.json", "{}")
         self.write(self.repo / "src/CoopBots.Kernel/KernelDependencies.props", (REPO / "src/CoopBots.Kernel/KernelDependencies.props").read_text(encoding="utf-8-sig"))
-        self.write(self.repo / "src/CoopBots.Kernel/CoopBots.Kernel.csproj", '<Project><ItemGroup><PackageReference Include="Krafs.Publicizer" Version="2.3.0"/><Reference Include="Ritsu" HintPath="$(RitsuLibDir)/STS2-RitsuLib.dll"/><Reference Include="Shared" HintPath="$(RitsuLibSharedDir)/STS2-RitsuLib.Shared.dll"/></ItemGroup></Project>')
+        self.write(self.repo / "src/CoopBots.Kernel/CoopBots.Kernel.csproj", '<Project><ItemGroup><PackageReference Include="Krafs.Publicizer" Version="2.3.0"/><Reference Include="Ritsu" HintPath="$(RitsuLibDir)/STS2-RitsuLib.dll"/></ItemGroup></Project>')
+        # Require both runtime projects to contribute to the frozen references.
+        self.write(self.repo / "src/CoopBots.CombatSolver106/CoopBots.CombatSolver106.csproj",
+                   '<Project><ItemGroup><Reference Include="Shared" HintPath="$(RitsuLibSharedDir)/STS2-RitsuLib.Shared.dll"/></ItemGroup></Project>')
         for path in ("src/CoopBots/CoopBots.csproj", "tests/PatchSmoke/PatchSmoke.csproj", "tests/TypeLoadCheck/TypeLoadCheck.csproj"):
             self.write(self.repo / path, "<Project/>")
         self.write(self.repo / "src/CoopBots.Kernel/.nuget/packages/krafs.publicizer/2.3.0/tool.dll", b"synthetic-publicizer")

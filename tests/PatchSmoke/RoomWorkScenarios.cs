@@ -93,7 +93,7 @@ internal static class RoomWorkScenarios
         var canonical=ModelDb.Event<BattlewornDummy>();
         var model=canonical.ToMutable();
         AccessTools.Field(typeof(EventSynchronizer),"_canonicalEvent").SetValue(events,canonical);
-        ((List<EventModel>)AccessTools.Field(typeof(EventSynchronizer),"_events").GetValue(events)!).Add(model);
+        events.AddEvent(model);
         state.PushRoom(new EventRoom(canonical));
         Check(RoomWork.Waiting(manager,state)=="event choices/effects pending","unfinished event must block map votes");
         typeof(EventModel).GetProperty("IsFinished")!.SetValue(model,true);

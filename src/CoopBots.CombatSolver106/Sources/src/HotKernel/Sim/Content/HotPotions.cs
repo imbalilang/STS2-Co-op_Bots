@@ -184,7 +184,7 @@ internal static class HotPotions
                 {
                     if (pickedCount >= s.HandCount || HotCombatEngine.IsOverOrEnding(in s))
                         break;
-                    if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                    if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Exhaust))
                         return;
                     if (sel.Kind == HotChoiceKind.None || sel.CardUidOrIndex == 0)
                         break;
@@ -366,7 +366,7 @@ internal static class HotPotions
             {
                 if (s.DrawCount == 0)
                     break;
-                if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DrawPile, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel, cold: cold))
+                if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DrawPile, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel, cold: cold, intent: HotChoiceIntent.ToHand))
                     return;
                 int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Draw, sel.CardUidOrIndex);
                 if (idx >= 0)
@@ -459,12 +459,15 @@ internal static class HotPotions
                 int maxPicks = Math.Min((int)s.HandCount, HotLimits.MaxChoicesPerAction);
                 Span<ushort> pickedUids = stackalloc ushort[HotLimits.MaxChoicesPerAction];
                 int pickedCount = 0;
-                scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick);
+                HotChoiceGroupFlags groupFlags = HotCombatEngine.HasOrderSensitiveMultiDiscardInHand(in s, maxPicks)
+                    ? HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick
+                    : HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.Optional | HotChoiceGroupFlags.MultiPick;
+                scratch.BeginChoiceGroup(groupFlags);
                 for (int pick = 0; pick < maxPicks; pick++)
                 {
                     if (pickedCount >= s.HandCount || HotCombatEngine.IsOverOrEnding(in s))
                         break;
-                    if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+                    if (!HotCombatEngine.RequestChoiceExcluding(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, pickedUids[..pickedCount], out HotChoiceSelection sel, intent: HotChoiceIntent.DiscardAndDraw))
                         return;
                     if (sel.Kind == HotChoiceKind.None || sel.CardUidOrIndex == 0)
                         break;
@@ -526,7 +529,7 @@ internal static class HotPotions
             {
                 if (s.DiscardCount == 0)
                     break;
-                if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DiscardPile, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.DiscardPile, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
                     return;
                 int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Discard, sel.CardUidOrIndex);
                 if (idx >= 0)
@@ -700,7 +703,7 @@ internal static class HotPotions
                 }
                 if (eligibleCount == 0)
                     break;
-                if (!HotCombatEngine.RequestChoiceFiltered(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, eligibleUids[..eligibleCount], out HotChoiceSelection sel))
+                if (!HotCombatEngine.RequestChoiceFiltered(ref s, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, eligibleUids[..eligibleCount], out HotChoiceSelection sel, intent: HotChoiceIntent.Discount))
                     return;
                 int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Hand, sel.CardUidOrIndex);
                 if (idx >= 0)
@@ -742,7 +745,7 @@ internal static class HotPotions
             return;
 
         HotCombatEngine.SetPendingGeneratedChoiceOptions(options[..rolled]);
-        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, out HotChoiceSelection sel))
+        if (!HotCombatEngine.RequestChoice(ref s, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 0, maxCount: 1, out HotChoiceSelection sel, intent: HotChoiceIntent.ToHand))
             return;
 
         if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0 && sel.CardDefId < rules.Cards.Length)

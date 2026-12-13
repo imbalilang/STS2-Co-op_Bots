@@ -13,12 +13,14 @@ namespace CoopBots;
 internal static class HumanMapVotePatch
 {
     private static void Prefix(MapSelectionSynchronizer __instance, Player player, MapLocation source,
-        MapVote? destination, RunState ____runState, MapLocation ____acceptingVotesFromSource)
+        MapVote? destination, RunState ____runState, MapLocation ____acceptingVotesFromSource, bool ____votingClosed)
     {
         // A handed-over seat belongs on the bot side of this line: its votes are
         // submitted by the mod, so letting them clear the other bots' votes would
         // erase votes this same code had just placed.
-        if (AutoPilot.Drives(player.NetId) || source != ____acceptingVotesFromSource
+        // Once the game has accepted every vote, even clients ignore later
+        // changes. Leave the original call intact to resolve any withdrawal.
+        if (____votingClosed || AutoPilot.Drives(player.NetId) || source != ____acceptingVotesFromSource
             || destination?.mapGenerationCount < __instance.MapGenerationCount) return;
         foreach (var bot in ____runState.Players.Where(p => AutoPilot.Drives(p.NetId)))
             if (__instance.GetVote(bot).HasValue) __instance.PlayerVotedForMapCoord(bot, source, null);

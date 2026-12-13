@@ -10,6 +10,17 @@
 由 `scripts/import-combatsolver-kernel-41.py` 从 `work/combatsolver-sync-latest/src`
 (该目录是 CombatSolver 仓库 `0e6cc2d release: prepare 0.41.0` 的检出) 生成。
 
+## 2026-12-14 · v0.115.0 游戏接口与战斗规则
+
+逐席引擎由 `scripts/import-combatsolver-106-full.py` 从 CombatSolver v1.1.1（`4b70ef5ff87470330bbbf91f0f97975ac019c5eb`）生成。保留旧程序集名和控制开关，去除独立 MOD 初始化入口，显式传递席位到根状态、成长、药水和显示名捕获。与上游默认构建一致，排除 Diagnostics。清单先加载逐席引擎，再加载多人内核。
+
+多人引擎在 0.41 的已有适配之后执行 `scripts/kernel_game_0_115_adaptations.py`。脚本核对每项替换的前置文本和次数。
+
+- 攻击目标改用 SingleTarget。实际伤害结算传入 DamagePreviewTiming.None，匹配新版钩子签名。
+- 雕琢打击读取 Cards 变量。吸血排除宠物伤害，Fabricator 死亡后不再生成随从，Tainted 在持有者参与回合开始时移除。
+- 旋律快照保留出牌与清空记录的相对顺序。分支实现见 `SimulatedCombatState.Melodies.cs` 和 `CardOnPlayMirrors.Melodies.cs`。Harmonic Shield 对每次格挡独立应用修正，Steady Cadence 抽牌结算后只清空本席旋律。
+- 回归入口为 `--combatsolver106-solve-only`。商店与事件的主程序适配见 `--mixed-room-sync-only` 和 `--shared-event-only`。
+
 ## 2026-12-03 · v0.114.0 的旋律与生产内核
 
 多人分支的 `CalculatedVarSpecRegistry` 通过 `kernel_game_0_114_melodies.py` 接入按角色与回合隔离的 Wah、Cho、Ki 标记。根状态读取原生 `CardPlayStartedEntry`，出牌时更新，推进新回合时清空。Fork、搜索指纹和续演核对都带上相同标记。对照使用原生 Harmonic Shield、双标签 ChoKi 和另一席的 WahBlast。
