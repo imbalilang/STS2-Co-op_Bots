@@ -23,11 +23,20 @@ internal sealed partial class KernelCombatPlanner
         if (!ownsCombat) return;
         var reason = (externalInput ? "future turn-start plan superseded by external input: "
             : "planned choice differs from prediction: ") + detail;
+        DiscardCurrentPlan(reason);
+    }
+
+    // Explicit recovery also covers the interval after Poll advanced a script
+    // and released its search root, but before the native action actually ran.
+    internal void DiscardCurrentPlan(string reason)
+    {
         ReportSearchLine(reason + "; clearing dependent search and continuation caches");
         ClearTournamentScript(reason);
         DropContinuation(reason);
         ClearRefinement(reason);
-        ClearTournament();
+        ClearTournament(reason);
+        mixedProposal = null; mixedProposalReplay = null; mixedProposalClock = null;
+        mixedContinuation = null;
         Reset();
         DiscardConfirmation();
         // ClearTournamentScript normally clears these, but it intentionally does

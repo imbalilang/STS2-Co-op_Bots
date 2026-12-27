@@ -349,6 +349,20 @@ internal static class BotTurnStartChoiceSync
                 Clear = true, Failure = detail, External = external });
     }
 
+    // An armed contract may outlive its queue action. A panel Resume must
+    // leave it alone until the real turn-start menu has resolved.
+    internal static void CancelPending()
+    {
+        if (pending is not null || installed is not null && !armed && boundAction is null
+            && manager?.ActionQueueSet?.NextActionId == installed.Action) Cancel();
+    }
+
+    internal static void CancelRejectedCard(PlayCardAction action)
+    {
+        if (installed is not null && installed.Action == action.Id && installed.Owner == action.OwnerId
+            && installed.ActionBinding == ActionKey(action)) Cancel();
+    }
+
     internal static void Cancel()
     {
         if (installed is not null && manager is not null)

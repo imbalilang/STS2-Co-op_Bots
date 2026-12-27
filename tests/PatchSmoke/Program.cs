@@ -38,6 +38,10 @@ if (args.Contains("--turn-start-choice-only"))
     TurnStartChoiceContractScenarios.Run(args.FirstOrDefault(a => a.StartsWith("--turn-start-choice-case="))?.Split('=', 2)[1]); return;
 }
 
+if (args.Contains("--bot-card-recovery-only"))
+{
+    BotCardRecoveryScenarios.Run(); return;
+}
 if (args.Contains("--touch-choice-only"))
 {
     if(args.Contains("--touch-choice-case=f28"))
@@ -817,6 +821,7 @@ OwnerPolicyScenarios.Run();
 DecisionConsistencyScenarios.Run();
 LatestPolicyRepairScenarios.Run();
 LatestChoiceDivergenceScenarios.Run();
+BotCardRecoveryScenarios.Run();
 LatestCombatRepairScenarios.Run();
 LatestRunSearchRepairScenarios.Run();
 LatestRunChoiceRepairScenarios.Run();

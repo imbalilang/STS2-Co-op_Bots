@@ -25,6 +25,8 @@ internal static class BotCooperation
     internal static readonly CooperationGate Gate = new();
     private static Label? _status;
     private static Button? _pause;
+    private static Button? _endBots;
+    private static int _lastRound;
     private static PanelContainer? _panel;
     private static OptionButton? _focus;
     private static Label? _advice;
@@ -90,6 +92,11 @@ internal static class BotCooperation
     {
         var combat = state.Players.FirstOrDefault()?.Creature.CombatState;
         Gate.Observe(combat, combat?.RoundNumber ?? 0);
+        if (_lastRound != (combat?.RoundNumber ?? 0))
+        {
+            _lastRound = combat?.RoundNumber ?? 0;
+            LastAction = "";
+        }
         var isHost = RunAuthority.IsSubmittingPeer();
         var humansFinished = HumansFinished(state);
         var run = NRun.Instance;
@@ -151,6 +158,12 @@ internal static class BotCooperation
             _pause = new Button { Text = chinese ? "暂停" : "Pause", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             _pause.Pressed += () => { Gate.TogglePause(); if (!Gate.Paused) BotRuntime.ResumeAfterPause(); };
             buttons.AddChild(_pause);
+            _endBots = new Button { Text = chinese ? "结束 Bot 回合" : "End bot turns",
+                TooltipText = chinese ? "真人结束回合且动作结算完毕后，仅结束本回合的 Bot 行动并恢复自动控制。"
+                    : "Once humans have ended and actions have resolved, end only this turn for bots and resume.",
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            _endBots.Pressed += BotRuntime.EndBotTurns;
+            buttons.AddChild(_endBots);
             _body.AddChild(buttons);
             _focus = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             _focus.ItemSelected += index => FocusTarget = index >= 0 && index < _focusIds.Count ? _focusIds[(int)index] : null;
@@ -176,6 +189,8 @@ internal static class BotCooperation
         _panel.Visible = active && !mapOpen || HumanAdviceUi.Enabled && (mapOpen || relics is not null);
         _advice!.Visible = HumanAdviceUi.Enabled;
         _pause!.Visible = _focus!.Visible = active && !mapOpen && isHost;
+        _endBots!.Visible = _pause.Visible && Gate.Paused;
+        if (_endBots.Visible) _endBots.Disabled = !BotRuntime.CanEndBotTurns(RunManager.Instance, state);
         ClearOfIntents(active && _panel.Visible ? combat : null);
         // The button is the state: a static "暂停" label said nothing about
         // whether the team was already paused.
@@ -241,15 +256,15 @@ internal static class BotCooperation
         // so — a team that looks idle while it is thinking reads as a team that is stuck.
         // This leads the status because it is the only state where waiting is the correct
         // thing for the player to do.
-        _status!.Text = (Searching
-            ? (zh ? "正在搜索最优解…" : "Searching for the optimal line…")
+        _status!.Text = (Gate.Paused
+            ? (zh ? "已暂停，继续时会重新规划" : "Paused. Resume to replan.")
+            : Searching
+                ? (zh ? "正在搜索最优解…" : "Searching for the optimal line…")
                 + DescribeSearchClock(zh)
-            : Gate.Paused
-                ? (zh ? "已暂停：不再提交新的 Bot 行动" : "Paused: no new bot actions")
                 : humansFinished
                     ? (zh ? "机器人行动中" : "Bots are acting")
                     : (zh ? "协作节奏：等待真人决策" : "Co-op pace: waiting for the humans"))
-            + (string.IsNullOrEmpty(LastAction) ? "" : "\n" + LastAction);
+            + (string.IsNullOrEmpty(LastAction) ? "" : (zh ? "\n上次提交：" : "\nLast submitted: ") + LastAction);
     }
 
     /// <summary>

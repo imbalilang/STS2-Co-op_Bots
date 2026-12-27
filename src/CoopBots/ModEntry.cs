@@ -16,7 +16,7 @@ public static class ModEntry
     /// </summary>
     public static readonly string Version = ResolveVersion();
 
-    internal const string FallbackVersion = "0.41.2";
+    internal const string FallbackVersion = "0.41.3";
 
     private static string ResolveVersion()
     {

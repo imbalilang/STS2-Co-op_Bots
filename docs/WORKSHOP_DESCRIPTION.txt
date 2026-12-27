@@ -1,14 +1,15 @@
 [h1]Co-op Bots / 联机机器人[/h1]
 为《杀戮尖塔 2》的官方多人房间加入 AI 队友。Bot 使用真实玩家席位，动作通过游戏队列同步；所有真人需安装相同版本。
 
-[h2]最新更新：0.41.2（2026-12-14）[/h2]
-[b]适用游戏 v0.115.0（Steam public-beta）。请全队使用同一游戏分支和 MOD 版本，并启用 RitsuLib。[/b]
-修复带 Bot 的队伍离开商店时可能一直等待的问题。真人购物撤票或改票时，Bot 会重新投票。全员锁票后保留原结果。
-更新多人事件选项同步。修正旋律清空、连续格挡、抽牌和额外回合中的状态结算，支持雕琢打击+ 一次选两张牌。
-逐席战斗求解升级至 CombatSolver v1.1.1。修正 Twin Shot、Wah Ki 和 Timber 的伤害估值。游戏通过 MOD 清单加载内核。
+[h2]最新更新：0.41.3（2026-12-27）[/h2]
+[b]适用《杀戮尖塔 2》v0.115.0（Steam public-beta），已用 RitsuLib 0.6.27 验证。请全队使用同一游戏分支和 MOD 版本，并启用 RitsuLib。[/b]
+修复 Bot 在出牌前换牌、牌已离手或动作被取消后可能卡住的问题。提交前会核对手中那张牌和它的联机编号。
+选牌确认等待超过 10 秒后，Bot 会放弃这次操作并重新规划。同一席位在同一回合连续失败三次，会等真人结束回合后再结束自己的回合。
+房主可在战斗面板点「暂停」再点「继续」，让 Bot 重新规划。真人都已结束回合且动作结算完毕时，暂停面板还可选择「结束 Bot 回合」。这个按钮不会结束真人席位的回合，即使该席位已托管。
 
 [b]English[/b]
-Version 0.41.2 requires Slay the Spire 2 v0.115.0 on the Steam public-beta branch. Enable RitsuLib and use the same game and mod versions on every client. This update fixes shop exits and map voting, updates multiplayer events, and improves card choices and combat predictions with CombatSolver v1.1.1.
+Version 0.41.3. Use Slay the Spire 2 v0.115.0 on Steam’s public-beta branch. Enable RitsuLib and use the same mod versions on every client.
+This update fixes stalls when a card leaves a bot’s hand, a play is canceled, or a peer never confirms a card choice. The host can open the combat panel and press Pause then Resume to replan. Once all humans have ended their turns and queued actions have finished, the host can press End bot turns while paused. This skips the rest of the turn for bots only, leaving human seats untouched, including those on autopilot.
 
 [h2]此前公开快照（2026-10-13）[/h2]
 公开当前算法、Agent 规范与技能、完整回归和 Steam 实机测试管线，邀请社区共同优化。GitHub 源码更新与工坊安装包身份分别核对。
@@ -22,7 +23,7 @@ Flash / Pro / Cheated 共用算法；档位影响节奏与思考预算，Cheated
 CombatSolver v1.1.1 为各席提供战斗首步。真人仍在行动、集火、队友目标和跨回合菜单会使用多人规划器。局外构筑结合卡组结构、实际升级差分与资源启动。
 
 [h2]依赖与兼容[/h2]
-需要游戏 v0.115.0（public-beta）。请订阅并启用 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3747602295]RitsuLib[/url]，本版使用 RitsuLib 0.6.21 验证。
+需要游戏 v0.115.0（public-beta）。请订阅并启用 [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3747602295]RitsuLib[/url]，本版使用 RitsuLib 0.6.27 验证。
 本项目不随包分发游戏或 RitsuLib 程序集。手动安装时将 CoopBots.dll、CoopBots.Kernel.dll、CoopBots.CombatSolver106.dll 和 mod_manifest.json 放入 mods/CoopBots。
 多人同步或游戏版本变化可能需要更新兼容层；问题反馈请附 MOD/游戏版本和匿名化日志。
 

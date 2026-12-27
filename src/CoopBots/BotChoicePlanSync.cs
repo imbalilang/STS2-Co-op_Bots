@@ -55,7 +55,7 @@ internal static class BotChoicePlanSync
     private static TeamCombatPlanner.Decision? pending;
     private static KernelCombatPlanner.PotionPlan? pendingPotion;
     private static CombatState? combat;
-    private static long revision, sent;
+    private static long revision, sent, preparedAt;
     private static string stamp = "";
     private static uint? focus;
     private static readonly HashSet<ulong> waiting = new();
@@ -162,7 +162,7 @@ internal static class BotChoicePlanSync
         choices = plan.ToArray(); index = 0; choiceDiverged = false; waiting.Clear();
         if (manager.NetService is NetHostGameService host)
             foreach (var peer in host.ConnectedPeers.Where(p => p.readyForBroadcasting)) waiting.Add(peer.peerId);
-        manager.NetService.SendMessage(installed); sent = Environment.TickCount64;
+        manager.NetService.SendMessage(installed); sent = preparedAt = Environment.TickCount64;
         if (waiting.Count == 0) { pending = null; pendingPotion = null; return true; }
         return false;
     }
@@ -177,12 +177,27 @@ internal static class BotChoicePlanSync
             || choices.Any(choice => !AutoPilot.Drives(choice.Owner)) || revision != KernelSession.LiveRevision
             || installed?.Action != manager.ActionQueueSet.NextActionId || focus != BotCooperation.FocusTarget)
         { return AbandonPending(state, "planned choice changed before enqueue"); }
+        // Equal card stats (even an identical hand stamp) do not give a
+        // replacement copy the pending action's network identity.
+        if (pending is { } play && !BotRuntime.HoldsCard(play.Player, play.Move.Card))
+            return AbandonPending(state, $"planned card left hand before ACK: seat={play.Player.NetId} card={installed.Card}");
         if (manager.NetService is NetHostGameService host)
             waiting.IntersectWith(host.ConnectedPeers.Where(p => p.readyForBroadcasting).Select(p => p.peerId));
         if (waiting.Count == 0)
         {
-            if (stamp != KernelSession.CaptureLiveStamp(state)) return AbandonPending(state, "planned potion live stamp changed before enqueue");
+            if (stamp != KernelSession.CaptureLiveStamp(state)) return AbandonPending(state, "planned choice live stamp changed before enqueue");
             decision = pending; potion = pendingPotion; return true;
+        }
+        // Retransmissions must not extend the original deadline. Never send
+        // a paid action if peers may disagree about its immediate menu.
+        if (Environment.TickCount64 - preparedAt >= 10_000)
+        {
+            var owner = pending?.Player ?? pendingPotion?.Potion.Owner;
+            var reason = $"choice ACK timeout: source={installed.Card} action={installed.Action} missing={waiting.Count}";
+            Cancel();
+            if (owner is not null) BotRuntime.RejectCombatAction(state, owner, reason);
+            else BotRuntime.NotifyPlannedChoiceDivergence(state, reason);
+            return true; // stop this tick before selecting the same step again
         }
         if (Environment.TickCount64 - sent > 2000) { manager.NetService.SendMessage(installed!); sent = Environment.TickCount64; }
         return true;
@@ -193,13 +208,23 @@ internal static class BotChoicePlanSync
         BotRuntime.NotifyPlannedChoiceDivergence(state, detail);
         return false;
     }
+    internal static void CancelPending()
+    {
+        // The choice can be ACKed already and waiting for a second, turn-start ACK.
+        // Once enqueued, native selection still needs the installed menu.
+        if (pending is not null || pendingPotion is not null ||
+            installed is not null && manager?.ActionQueueSet?.NextActionId == installed.Action)
+            Cancel();
+    }
+
     internal static void Cancel()
     {
-        if (installed is not null && manager?.ActionQueueSet?.NextActionId == installed.Action
-            && manager.NetService.Type == NetGameType.Host)
-            manager.NetService.SendMessage(new BotChoicePlanMessage { Sequence = installed.Sequence,
-                Action = installed.Action, Clear = true, Location = installed.Location });
+        var prior = installed;
         pending = null; pendingPotion = null; installed = null; choices = []; waiting.Clear(); index = 0; choiceDiverged = false;
+        if (prior is not null && manager?.ActionQueueSet?.NextActionId == prior.Action
+            && manager.NetService.Type == NetGameType.Host)
+            manager.NetService.SendMessage(new BotChoicePlanMessage { Sequence = prior.Sequence,
+                Action = prior.Action, Clear = true, Location = prior.Location });
     }
     internal static IReadOnlyList<CardModel>? Select(Player player, IReadOnlyList<CardModel> options, int min, int max)
         => SelectMenu(player, options, min, max, null);

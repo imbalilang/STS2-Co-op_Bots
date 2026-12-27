@@ -4,16 +4,17 @@
 
 Configurable AI teammates for Slay the Spire 2's official multiplayer lobbies. Contributions from developers and coding agents are welcome; start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## 最新更新 / Latest：0.41.2（2026-12-14）
+## 最新更新 / Latest：0.41.3（2026-12-27）
 
-请在 Steam 中选择 **public-beta**，启用 **RitsuLib** 并让全队使用相同的 MOD 版本。此版使用游戏 v0.115.0 与 RitsuLib 0.6.21 验证。
+适用《杀戮尖塔 2》v0.115.0（Steam public-beta），已用 RitsuLib 0.6.27 验证。请全队使用同一游戏分支和 MOD 版本，并启用 RitsuLib。
 
-- 适配《杀戮尖塔 2》v0.115.0（Steam public-beta），逐席战斗求解升级至 CombatSolver v1.1.1。游戏通过 MOD 清单加载两个内核程序集。
-- 修复带 Bot 的队伍离开商店时可能一直等待的问题。真人购物撤票或改票时，Bot 会重新投票。全员锁票后保留原结果。
-- 按新版逐席处理事件选项。修正旋律清空、连续格挡、抽牌和额外回合中的状态结算，支持雕琢打击+ 一次选两张牌。
-- 修正 Twin Shot 与 Wah Ki 的连击估值，避免把 Timber 的击杀追伤计入首击。
+- 修复 Bot 在出牌前换牌、牌已离手或动作被取消后可能卡住的问题。提交前会核对手中那张牌和它的联机编号。
+- 选牌确认等待超过 10 秒后，Bot 会放弃这次操作并重新规划。同一席位在同一回合连续失败三次，会等真人结束回合后再结束自己的回合。
+- 房主可在战斗面板点「暂停」再点「继续」，让 Bot 重新规划。真人都已结束回合且动作结算完毕时，暂停面板还可选择「结束 Bot 回合」。这个按钮不会结束真人席位的回合，即使该席位已托管。
 
-本版通过 Steam 创意工坊更新。[完整变更](CHANGELOG.md)
+This update fixes stalls when a card leaves a bot’s hand, a play is canceled, or a peer never confirms a card choice. The host can open the combat panel and press **Pause** then **Resume** to replan. Once all humans have ended their turns and queued actions have finished, the host can press **End bot turns** while paused. This skips the rest of the turn for bots only, leaving human seats untouched, including those on autopilot.
+
+[Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3800805592) · [GitHub 下载](https://github.com/imbalilang/STS2-Co-op_Bots/releases/tag/v0.41.3) · [完整变更](CHANGELOG.md)
 
 ## 上次迁移记录：0.41.0（2026-11-30）
 

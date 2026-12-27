@@ -38,7 +38,6 @@ public static partial class BotRuntime
     private static readonly Dictionary<ulong, (int Turn, int Actions)> TurnState = new();
     private static DateTime _nextActionAt = DateTime.MinValue;
     private static DateTime _nextErrorAt = DateTime.MinValue;
-    private static int _badPlans;
     private static object? _runIdentity;
     private static object? _combatIdentity;
     private static readonly CombatPacing Pacing = new();
@@ -48,6 +47,11 @@ public static partial class BotRuntime
 
     internal static void ResumeAfterPause()
     {
+        if (_combatIdentity is CombatState && RunAuthority.IsSubmittingPeer())
+        {
+            ReplanFromLiveBoard("host resumed bot decisions");
+            Rejections.Clear();
+        }
         foreach (var id in TurnState.Keys.ToList())
             if (TurnState[id].Actions >= 80) TurnState[id] = (TurnState[id].Turn, 0);
     }
@@ -113,6 +117,8 @@ public static partial class BotRuntime
                 ResetHotPlanner();
                 _combatIdentity = combatIdentity;
                 TurnState.Clear();
+                Rejections.Clear();
+                submittedCard = null;
                 // SETTLE BEFORE ACTING ON A NEW SCENE.
                 //
                 // This used to be `DateTime.MinValue`, i.e. "act on the very first frame the
@@ -214,8 +220,7 @@ public static partial class BotRuntime
             // resetting it on every busy frame means it never completes: Poll
             // returns Pending forever and the bots never submit a card. Poll
             // revalidates the root itself and falls back if it truly went stale.
-            if (manager.ActionExecutor.CurrentlyRunningAction is not null
-                || !manager.ActionQueueSet.IsEmpty)
+            if (WaitingForActions(manager, combatIdentity))
             {
                 HumanFinisherHints.Reset();
                 _planStartedAt = 0; return;
@@ -254,10 +259,11 @@ public static partial class BotRuntime
             // and submitted exactly like a synthetic bot. Only the host reaches
             // this line at all, so "who is allowed to drive whom" is already
             // settled above and needs no second check here.
-            var eligible = state.Players.Where(p => AutoPilot.Drives(p.NetId) && p.Creature.IsAlive
-                && p.PlayerCombatState?.Phase == PlayerTurnPhase.Play
-                && !CombatManager.Instance.IsPlayerReadyToEndTurn(p)
-                && !manager.ActionQueueSet.ActionQueueIsPaused(p.NetId)).ToList();
+            var eligible = state.Players.Where(p => CanAct(p, manager.ActionQueueSet)).ToList();
+            // An unrelated bot must never lose its turn because a teammate's
+            // card was rejected. Leave all turns open while a human is acting.
+            if (TryEndRejectedTurn(manager.ActionQueueSynchronizer, eligible, humansFinished)) return;
+            eligible.RemoveAll(RepeatedlyRejected);
             if (eligible.Count == 0) { HotPlanner.Cancel(); KernelPlanner.Reset(); _planStartedAt = 0; return; }
             var candidates = new List<(MegaCrit.Sts2.Core.Entities.Players.Player Player, BotBrain.CombatMove Move)>();
             // These candidates are the LEGACY planner's input and are recomputed from the
@@ -526,57 +532,44 @@ public static partial class BotRuntime
                 // Do not queue a multi-step script. Recompute after this action and any human intervention.
                 // A plan can still go stale between planning and submission; never
                 // return silently or the bots idle for the whole fight.
-                if (!chosen.CanPlayTargeting(best.Move.Target)
-                    || !best.Player.PlayerCombatState!.Hand.Cards.Contains(chosen))
-                {
-                    Log.Warn($"CoopBots discarded an unplayable plan ({chosen.Id.Entry}); replanning.");
-                    Pacing.MarkAction(ClockMs, _planStartedAt);
-                    if (++_badPlans >= 3 && humansFinished && eligible.FirstOrDefault() is { } stuck)
-                    {
-                        _badPlans = 0;
-                        Log.Warn("CoopBots repeated an unplayable plan; ending the bot turn to keep the fight moving.");
-                        EnqueueAs.Invoke(manager.ActionQueueSynchronizer,
-                            new object[] { new EndPlayerTurnAction(stuck, stuck.PlayerCombatState!.TurnNumber), stuck.NetId });
-                    }
-                    return;
-                }
-                _badPlans = 0;
+                if (!TryBindCard(combat, manager.ActionQueueSet, best.Player, best.Move, out var cardAction)) return;
                 if (best.Move.Choices is { Count: > 0 }
                     && !BotChoicePlanSync.Prepare(new TeamCombatPlanner.Decision(best.Player, best.Move, joint?.PlannedCards ?? 1), combat)) return;
-                var cardAction = new PlayCardAction(chosen, best.Move.Target);
                 void SubmitChosenCard()
                 {
-                LiveCombatCapture.TraceTeamAction(combat, chosen, best.Move.Target);
-                EnqueueAs.Invoke(manager.ActionQueueSynchronizer,
-                    new object[] { cardAction, best.Player.NetId });
-                TeamFocus.ObserveSubmitted(combat, best.Move, BotCooperation.FocusTarget);
-                var progress = TurnState[best.Player.NetId];
-                TurnState[best.Player.NetId] = (progress.Turn, progress.Actions + 1);
-                BotCooperation.LastAction = $"{decision.Branch}："
-                    + $"{AutoPilot.Label(best.Player.NetId, best.Player.NetId == MegaCrit.Sts2.Core.Context.LocalContext.NetId ? "你" : null)}"
-                    + $" — {chosen.Title}";
-                if (joint is not null && joint.HpSaved > 0)
-                    BotCooperation.LastAction += $"\n计划预计减少全队战损 {joint.HpSaved:F0} 点";
-                // The review could count "40 of 61 plays came from the legacy
-                // planner" but not say why the kernel abstained. Naming the
-                // fallback kind on the move that followed is what makes the
-                // difference between "out of cards" and "found nothing better".
-                var viaKernel = kernelStatus == KernelCombatPlanner.Status.Ready && joint is not null;
-                var attribution = viaKernel ? (best.Move.Reason == "cs106" ? "cs106" : "kernel") : KernelPlanner.LastNoAction switch
+                    LiveCombatCapture.TraceTeamAction(combat, chosen, best.Move.Target);
+                    EnqueueBoundCard(manager.ActionQueueSynchronizer, cardAction);
+                    TeamFocus.ObserveSubmitted(combat, best.Move, BotCooperation.FocusTarget);
+                    BotCooperation.LastAction = $"{decision.Branch}："
+                        + $"{AutoPilot.Label(best.Player.NetId, best.Player.NetId == MegaCrit.Sts2.Core.Context.LocalContext.NetId ? "你" : null)}"
+                        + $" — {chosen.Title}";
+                    if (joint is not null && joint.HpSaved > 0)
+                        BotCooperation.LastAction += $"\n计划预计减少全队战损 {joint.HpSaved:F0} 点";
+                    // The review could count "40 of 61 plays came from the legacy
+                    // planner" but not say why the kernel abstained. Naming the
+                    // fallback kind on the move that followed is what makes the
+                    // difference between "out of cards" and "found nothing better".
+                    var viaKernel = kernelStatus == KernelCombatPlanner.Status.Ready && joint is not null;
+                    var attribution = viaKernel ? (best.Move.Reason == "cs106" ? "cs106" : "kernel") : KernelPlanner.LastNoAction switch
+                    {
+                        KernelCombatPlanner.NoActionKind.Idle => "legacy:kernel-idle",
+                        KernelCombatPlanner.NoActionKind.Tie => "legacy:kernel-tie",
+                        KernelCombatPlanner.NoActionKind.Boundary => "legacy:kernel-boundary",
+                        _ => "legacy",
+                    };
+                    Log.Info($"CoopBots team: {best.Player.NetId} plays {chosen.Id.Entry} on {best.Move.Target?.LogName}; "
+                        + $"score={(viaKernel ? "terminal-plan" : best.Move.Score.ToString("F1"))}; via={attribution}; {best.Move.Reason}");
+                    _lastProgressAt = ClockMs;
+                    _idleLast = false;
+                    Pacing.MarkAction(ClockMs, _planStartedAt);
+                }
+                void SubmitAfterAck()
                 {
-                    KernelCombatPlanner.NoActionKind.Idle => "legacy:kernel-idle",
-                    KernelCombatPlanner.NoActionKind.Tie => "legacy:kernel-tie",
-                    KernelCombatPlanner.NoActionKind.Boundary => "legacy:kernel-boundary",
-                    _ => "legacy",
-                };
-                Log.Info($"CoopBots team: {best.Player.NetId} plays {chosen.Id.Entry} on {best.Move.Target?.LogName}; "
-                    + $"score={(viaKernel ? "terminal-plan" : best.Move.Score.ToString("F1"))}; via={attribution}; {best.Move.Reason}");
-                _lastProgressAt = ClockMs;
-                _idleLast = false;
-                Pacing.MarkAction(ClockMs, _planStartedAt);
+                    if (TryBindCard(combat, manager.ActionQueueSet, best.Player, best.Move, out _, cardAction))
+                        SubmitChosenCard();
                 }
                 if (!BotTurnStartChoiceSync.Prepare(combat, cardAction, best.Move.TurnStartChoices,
-                    best.Move.TurnStartChoices is { OwnersTurnNumbers.Count: > 0 } ? SubmitChosenCard : null)) return;
+                    best.Move.TurnStartChoices is { OwnersTurnNumbers.Count: > 0 } ? SubmitAfterAck : null)) return;
                 SubmitChosenCard();
                 return;
             }
@@ -625,12 +618,7 @@ public static partial class BotRuntime
                 Pacing.MarkAction(ClockMs, _planStartedAt);
                 return;
             }
-            foreach (var seat in ending)
-            {
-                EnqueueAs.Invoke(manager.ActionQueueSynchronizer,
-                    new object[] { new EndPlayerTurnAction(seat, seat.PlayerCombatState!.TurnNumber), seat.NetId });
-                BotCooperation.LastAction = $"{AutoPilot.Label(seat.NetId)}：结束回合";
-            }
+            foreach (var seat in ending) EndSeatTurn(manager.ActionQueueSynchronizer, seat);
             Log.Info($"CoopBots end turn: nothing to play; ended the turn for {ending.Count} seat(s)");
             _lastProgressAt = ClockMs;
             _idleLast = false;
@@ -806,7 +794,8 @@ public static partial class BotRuntime
         if (_runIdentity is null && _combatIdentity is null) return;
         ResetHotPlanner();
         _runIdentity = null; _combatIdentity = null;
-        TurnState.Clear(); _nextActionAt = _nextErrorAt = DateTime.MinValue; _badPlans = 0; _lastProgressAt = ClockMs;
+        TurnState.Clear(); Rejections.Clear(); submittedCard = null;
+        _nextActionAt = _nextErrorAt = DateTime.MinValue; _lastProgressAt = ClockMs;
         _planStartedAt = 0;
         _idleSkips = 0;
         _idleLast = false;

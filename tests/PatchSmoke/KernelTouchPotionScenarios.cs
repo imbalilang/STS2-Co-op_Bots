@@ -630,9 +630,9 @@ internal static class TouchRuntimeFixtureSnippet
             "production bot prefix must leave the native human menu and chosen physical card under human control");
     }
 
-    private sealed record BoardState(CombatState Combat, Player Owner, Player Recipient, Creature Enemy,
+    internal sealed record BoardState(CombatState Combat, Player Owner, Player Recipient, Creature Enemy,
         PotionModel Potion, CardModel Strike, CardModel Bash, PotionModel? RetainedPotion = null);
-    private static BoardState Board(bool humanRecipient = false, bool duplicatePotion = false, bool ordinaryEnergy = false)
+    internal static BoardState Board(bool humanRecipient = false, bool duplicatePotion = false, bool ordinaryEnergy = false)
     {
         var owner = Player.CreateForNewRun<Deprived>(UnlockState.all, 1);
         var recipient = Player.CreateForNewRun<Deprived>(UnlockState.all,
@@ -681,7 +681,7 @@ internal static class TouchRuntimeFixtureSnippet
         public CardRewardSelection GetSelectedCardReward(IReadOnlyList<CardCreationResult> cards,
             IReadOnlyList<CardRewardAlternative> alternatives) => throw new NotSupportedException();
     }
-    private sealed class Scope : IDisposable
+    internal sealed class Scope : IDisposable
     {
         private readonly Harmony harmony = new("coopbots.touch-runtime-snippet");
         private readonly IDisposable native;
